@@ -206,13 +206,13 @@ export async function proposeMotion(projectId, segments) {
 كل \`brollKeywords\` لازم يحتوي:
   1. كلمتين/ثلاث من معنى الجملة المحددة
   2. **+** كلمة من brollBias أو المحاور الفرعية (لشد البحث للموضوع)
-  3. + الاستثناءات (-woman -girl -female -child -kid -baby -lady)
+(لا تضِف أي كلمات نفي مثل -woman — الاستبعاد يتم تلقائياً بفحص بصري لاحق)
 
 ❌ مثال خاطئ (جملة عن "بتشعر بنشاط" في فيديو ألياف):
-  \`man feeling energetic outdoor -woman -girl\` — فقد السياق
+  \`man feeling energetic outdoor\` — فقد السياق
 
 ✅ مثال صحيح (نفس الجملة في فيديو ألياف):
-  \`high fiber breakfast bowl energy -woman -girl\` — الموضوع محفوظ
+  \`high fiber breakfast bowl energy\` — الموضوع محفوظ
 
 ---
 ` : "";
@@ -343,7 +343,7 @@ ${contextBlock}
 - "Close-up of fiber supplement powder dissolving in water, warm desk lamp"
 - "Top-down shot of healthy breakfast bowl with fruits and oats, morning light"
 - "Macro shot of green vegetables on cutting board, soft natural light"
-- brollKeywords لازم يشمل: -woman -women -girl -girls -female -child -children -kid -kids -baby -lady
+- brollKeywords كلمات إيجابية فقط — لا تكتب أي كلمات نفي (مثل -woman)؛ الاستبعاد يتم بفحص بصري تلقائي
 
 ---
 ## القواعد الذهبية — توزيع المدة (إلزامي، عدة اقتراحات لكل نوع)
@@ -390,7 +390,7 @@ ${transcriptList}
     "type": "broll",
     "motionType": "",
     "motionDescription": "وصف الفكرة البصرية للمخرج",
-    "brollKeywords": "coffee cup brewing -woman -girl",
+    "brollKeywords": "coffee cup brewing",
     "soundEffect": "whoosh"
   },
   {
@@ -398,7 +398,7 @@ ${transcriptList}
     "type": "split",
     "motionType": "",
     "motionDescription": "سبلت سكرين: المتكلم فوق + لقطة طبيعة هادئة تحت",
-    "brollKeywords": "ocean waves calm -woman -women -girl -girls -female -child -children -kid -kids -baby -lady",
+    "brollKeywords": "ocean waves calm",
     "soundEffect": ""
   },
   {
@@ -486,7 +486,6 @@ ${transcriptList}
 export async function proposeUniformOverlays(projectId, segments, overlayType) {
   const projectDir = join(process.cwd(), "projects", projectId);
   const type = overlayType === "split" ? "split" : "broll";
-  const EXCLUDE = "-woman -women -girl -girls -female -child -children -kid -kids -baby -lady";
 
   const buildFallback = () => segments.map((s, i) => ({
     segmentIndex: i,
@@ -526,20 +525,22 @@ ${bias ? `- كلمات تحيّز إلزامية: ${bias}` : ""}
 2. حوّلها للقطة **ملموسة قابلة للتصوير** (مكان/شيء/فعل واضح) — لا مفاهيم مجرّدة.
 3. **اربطها بموضوع الفيديو** (${bias || topic}) — اللقطة لازم تخدم نفس الموضوع، لا تخرج عنه.
 4. لو الجملة مجرّدة (شعور/فكرة)، اختر **استعارة بصرية** مرتبطة بالموضوع (مثال: "النجاح" بفيديو أعمال → "person climbing stairs office").
-5. 2-4 كلمات إنجليزية. مفاهيم عامة، لا منتجات/علامات/أشخاص محددين.
+5. 2-4 كلمات إنجليزية. مفاهيم عامة، لا منتجات/علامات/أشخاص محددين. كلمات إيجابية فقط — ممنوع كلمات النفي (-woman وأخواتها).
+6. **استعلامان لكل جملة**: \`brollKeywords\` أساسي + \`altKeywords\` زاوية بصرية بديلة مختلفة فعلاً (مشهد آخر يخدم نفس المعنى) — يُستخدم لو فشل الأول.
 
 # مثال (فيديو عن ريادة الأعمال):
-- "لازم تبدأ مشروعك بفكرة قوية" → "entrepreneur brainstorming whiteboard"
-- "الفلوس تجي مع الصبر" → "money growth plant coins"
-- "السوق مزدحم بالمنافسين" → "busy city business crowd"
+- "لازم تبدأ مشروعك بفكرة قوية" → kw: "entrepreneur brainstorming whiteboard" / alt: "startup desk sticky notes"
+- "الفلوس تجي مع الصبر" → kw: "money growth plant coins" / alt: "savings jar coins stacking"
+- "السوق مزدحم بالمنافسين" → kw: "busy city business crowd" / alt: "crowded market street timelapse"
 
 # جمل الفيديو:
 ${transcriptList}
 
 أرجع **JSON Array فقط** (بدون شرح، أول حرف \`[\` وآخر \`]\`): عنصر لكل جملة بالترتيب:
-[{"segmentIndex":0,"brollKeywords":"..."}, {"segmentIndex":1,"brollKeywords":"..."}, ...]`;
+[{"segmentIndex":0,"brollKeywords":"...","altKeywords":"..."}, {"segmentIndex":1,"brollKeywords":"...","altKeywords":"..."}, ...]`;
 
   let kwMap = {};
+  const altMap = {};
   try {
     let res = await callClaude(apiKey, prompt, true);
     if (res && !Array.isArray(res) && Array.isArray(res.items)) res = res.items;
@@ -547,6 +548,7 @@ ${transcriptList}
       for (const r of res) {
         if (r && typeof r.segmentIndex === "number" && r.brollKeywords) {
           kwMap[r.segmentIndex] = String(r.brollKeywords).trim();
+          if (r.altKeywords) altMap[r.segmentIndex] = String(r.altKeywords).trim();
         }
       }
     }
@@ -554,19 +556,14 @@ ${transcriptList}
     console.warn(`[proposeUniformOverlays] Claude failed, using fallback keywords: ${e.message}`);
   }
 
-  const ensureExclude = (kw) => {
-    const k = (kw || "").trim();
-    if (!k) return synthesizeBrollKeywords("");
-    // أضف استثناءات النساء/الأطفال لو ما كانت موجودة.
-    return /-woman/.test(k) ? k : `${k} ${EXCLUDE}`;
-  };
-
+  // بند ٣: لا لواحق نفي تُلصق هنا — التنظيف النهائي وفحص Vision في fetchPexelsBroll.
   const proposals = segments.map((s, i) => ({
     segmentIndex: i,
     type,
     motionType: "",
     motionDescription: (s.text || "").slice(0, 80),
-    brollKeywords: ensureExclude(kwMap[i] || synthesizeBrollKeywords(s.text || "")),
+    brollKeywords: (kwMap[i] || synthesizeBrollKeywords(s.text || "")).trim(),
+    altKeywords: altMap[i] || "",
     soundEffect: "",
   }));
 
@@ -583,7 +580,6 @@ ${transcriptList}
 export const SPLIT_CHUNK_MAX_SEC = 3;
 
 export async function splitLongSplitProposals(projectId, segments, proposals, captions = []) {
-  const EXCLUDE = "-woman -women -girl -girls -female -child -children -kid -kids -baby -lady";
 
   // كل كلمات الكابشن بوقتها الأصلي العالمي — لاقتطاع نص كل شريحة.
   const allWords = [];
@@ -634,30 +630,30 @@ export async function splitLongSplitProposals(projectId, segments, proposals, ca
   let ctx = null;
   try { ctx = await analyzeVideoContext(projectId, segments); } catch {}
   const apiKey = process.env.ANTHROPIC_API_KEY || process.env.OPENROUTER_API_KEY;
-  const ensureExclude = (kw) => {
-    const k = (kw || "").trim();
-    if (!k) return synthesizeBrollKeywords("");
-    return /-woman/.test(k) ? k : `${k} ${EXCLUDE}`;
-  };
 
   let kwMap = null;
+  const altMap = {};
   if (apiKey) {
     const topic = ctx?.topic || "";
     const bias = ctx?.brollBias || (ctx?.subtopics || []).slice(0, 2).join(" ") || "";
     const list = chunkTasks.map((c, i) => `[${i}] "${c.text}"`).join("\n");
     const prompt = `أنت مدير تصوير لفيديو سوشل ميديا. لكل مقطع نصّي أعطِ لقطة فيديو ستوك (Pexels) **ملموسة** مرتبطة بمعنى المقطع وبموضوع الفيديو.
 # موضوع الفيديو (التزم به): ${topic || "(غير محدد)"}${bias ? `\n# كلمات تحيّز إلزامية: ${bias}` : ""}
-# لكل مقطع: 2-4 كلمات إنجليزية، مفاهيم عامة لا أشخاص/علامات محددة، لقطة قابلة للتصوير مرتبطة بالموضوع.
+# لكل مقطع: 2-4 كلمات إنجليزية، مفاهيم عامة لا أشخاص/علامات محددة، لقطة قابلة للتصوير مرتبطة بالموضوع. كلمات إيجابية فقط (ممنوع كلمات النفي).
+# لكل مقطع أعطِ استعلامين: \`kw\` أساسي + \`alt\` زاوية بصرية بديلة مختلفة فعلاً تخدم نفس المعنى (يُستخدم لو فشل الأول).
 # المقاطع:
 ${list}
-أرجع JSON Array فقط (أول حرف \`[\`): [{"i":0,"kw":"..."}, {"i":1,"kw":"..."}, ...]`;
+أرجع JSON Array فقط (أول حرف \`[\`): [{"i":0,"kw":"...","alt":"..."}, {"i":1,"kw":"...","alt":"..."}, ...]`;
     try {
       let res = await callClaude(apiKey, prompt, true);
       if (res && !Array.isArray(res) && Array.isArray(res.items)) res = res.items;
       if (Array.isArray(res)) {
         kwMap = {};
         for (const r of res) {
-          if (r && typeof r.i === "number" && r.kw) kwMap[r.i] = String(r.kw).trim();
+          if (r && typeof r.i === "number" && r.kw) {
+            kwMap[r.i] = String(r.kw).trim();
+            if (r.alt) altMap[r.i] = String(r.alt).trim();
+          }
         }
       }
     } catch (e) {
@@ -666,8 +662,8 @@ ${list}
   }
 
   chunkTasks.forEach((c, i) => {
-    const kw = (kwMap && kwMap[i]) || synthesizeBrollKeywords(c.text);
-    c.ref.brollKeywords = ensureExclude(kw);
+    c.ref.brollKeywords = ((kwMap && kwMap[i]) || synthesizeBrollKeywords(c.text)).trim();
+    c.ref.altKeywords = altMap[i] || "";
   });
 
   console.log(`[splitLongSplitProposals] ${proposals.length} → ${expanded.length} proposals (${chunkTasks.length} chunks from long segments, max ${SPLIT_CHUNK_MAX_SEC}s)`);
@@ -729,6 +725,26 @@ function rebalanceMotionToBrollSplit(proposals, required) {
   return list;
 }
 
+// بند ٣ (دفاع إضافي): ترجمة أي نص عربي لكلمات بحث إنجليزية ملموسة قبل Pexels.
+// تُستخدم في replace-broll (الشات قد يمرر العربي حرفياً). النص اللاتيني يمرّ كما هو.
+export async function translateToEnglish(text, max = 4) {
+  const t = String(text || "").trim();
+  if (!t || !/[؀-ۿ]/.test(t)) return t;
+  if (!process.env.ANTHROPIC_API_KEY && !process.env.OPENROUTER_API_KEY) return t;
+  try {
+    const prompt = `Translate this Arabic phrase into ${max} concrete English search keywords for a stock-video catalogue.
+- Output ONLY the keywords on one line, separated by spaces.
+- Concrete, filmable nouns + adjectives. No articles, no quotes, no negations.
+Arabic: "${t}"
+English keywords:`;
+    const out = await claudeChat(prompt, { temperature: 0.1, max_tokens: 40 });
+    const kw = (out || "").trim().split(/\n/)[0].replace(/^["'`]+|["'`]+$/g, "").trim();
+    return kw || t;
+  } catch {
+    return t;
+  }
+}
+
 // Very lightweight Arabic-to-English keyword synth for rebalanced proposals.
 // Covers the most common themes; unknown text falls back to "abstract motion".
 function synthesizeBrollKeywords(arabicDesc) {
@@ -751,8 +767,10 @@ function synthesizeBrollKeywords(arabicDesc) {
     ["علاج", "medicine pills close up"],
     ["رياضة", "workout gym"],
   ];
-  for (const [k, v] of map) if (s.includes(k)) return `${v} -woman -women -girl -girls -female -child -children -kid -kids -baby -lady`;
-  return "abstract background motion -woman -women -girl -girls -female -child -children -kid -kids -baby -lady";
+  // بند ٣: لا لواحق نفي — Pexels لا يدعم صيغة النفي وتشوّش النتائج.
+  // استبعاد النساء/الأطفال صار مسؤولية فحص Vision في fetchPexelsBroll.
+  for (const [k, v] of map) if (s.includes(k)) return v;
+  return "abstract background motion";
 }
 
 // Enforce: hook (segments 0-1) gets nothing, motion gets ≥33% of total
@@ -1045,47 +1063,61 @@ function enforceMotionDistribution(proposals, segments) {
 //     - HD portrait resolution wins
 //     - the first candidate from the API wins only as a tiebreaker
 //  4) Pick the highest-resolution portrait file for the winning video.
-// Vision gate — ask GPT-4o-mini if a thumbnail (a) contains women/girls/children
-// and (b) actually matches the caption/topic. Runs once per candidate. Used by
-// fetchPexelsBroll below to veto candidates that the Pexels text-filter let through.
-async function visionVerifyThumbnail(thumbUrl, { caption, topic }) {
-  if (!thumbUrl) return { hasWomen: false, relevance: 0.5, skip: false };
-  if (!process.env.ANTHROPIC_API_KEY) return { hasWomen: false, relevance: 0.5, skip: true };
+// بند ٣: اختيار Vision مقارن — بدل veto ثنائي لكل صورة على حدة، نعرض كل
+// المرشحين دفعة واحدة على Claude Vision مع (جملة الشريحة + موضوع الفيديو)
+// ويقيّم كل واحد بدرجتين منفصلتين (مطابقة الجملة + اتساق الموضوع) ويرفض
+// صراحة: نساء/بنات/أطفال أو لافتات نصية أجنبية بارزة. الأفضل فوق العتبة يفوز
+// — مو أول واحد يعدّي.
+async function visionPickCandidates(candidates, { caption, topic }) {
+  if (!process.env.ANTHROPIC_API_KEY || !candidates.length) return null;
   try {
-    const prompt = `You're screening a stock footage thumbnail for an Arabic video.
+    const prompt = `You are choosing the BEST stock-footage clip for one sentence of an Arabic social video. You will see ${candidates.length} thumbnail image(s), numbered in order (Image 1 = the first image).
+
 Video topic: "${topic || "general"}"
-Caption to match: "${caption || ""}"
+Sentence this clip must illustrate: "${caption || ""}"
 
-Return JSON exactly:
-{
-  "hasWomen": true|false,
-  "hasChildren": true|false,
-  "relevance": 0-1,
-  "why": "short reason"
-}
+For EACH image return:
+- "sentenceMatch": 0-1 — how well it visually illustrates the sentence's meaning
+- "topicMatch": 0-1 — how consistent it is with the overall video topic
+- "reject": true|false — true if it shows ANY woman/girl/female face, body or silhouette, ANY child, OR prominent foreign-language text/signage (banners, slogans). Men are allowed.
+- "why": very short reason
 
-Strict rule: if you see ANY female face, body, or silhouette → hasWomen = true.
-JSON only:`;
-
+JSON only, exactly:
+{"picks":[{"i":1,"sentenceMatch":0.0,"topicMatch":0.0,"reject":false,"why":""}, ...]}`;
     const text = await claudeVision({
       prompt,
-      imageUrls: [thumbUrl],
-      max_tokens: 120,
+      imageUrls: candidates.map((c) => c.thumbUrl),
+      max_tokens: 120 + candidates.length * 80,
       temperature: 0,
     });
     const m = (text || "").match(/\{[\s\S]*\}/);
-    if (!m) return { hasWomen: false, relevance: 0.5, skip: false };
+    if (!m) return null;
     const parsed = JSON.parse(m[0]);
-    return {
-      hasWomen: !!parsed.hasWomen || !!parsed.hasChildren,
-      relevance: typeof parsed.relevance === "number" ? parsed.relevance : 0.5,
-      why: parsed.why || "",
-    };
+    if (!Array.isArray(parsed.picks)) return null;
+    return parsed.picks;
   } catch (e) {
-    // On any failure, be permissive — we don't want to kill the pipeline over a
-    // transient vision error. The text-level exclusions are still in effect.
-    return { hasWomen: false, relevance: 0.5, skip: true };
+    // فشل عابر في Vision → نرجع null والمستدعي يكمل بالتقييم النصي فقط.
+    console.warn("[visionPickCandidates] failed:", e.message);
+    return null;
   }
+}
+
+// بند ٣: سجل Pexels المستهلَك عبر المشروع كله — يُقرأ ويُحترم في كل جلب
+// (مو batch-only)، ويُكتب في meta.json. الكتابة مُسلسَلة لتفادي سباق
+// read-modify-write بين الجلبات المتوازية في نفس العملية.
+let __usedIdsWriteChain = Promise.resolve();
+function persistUsedPexelsId(projectId, videoId) {
+  __usedIdsWriteChain = __usedIdsWriteChain.then(async () => {
+    try {
+      const metaPath = join(process.cwd(), "projects", projectId, "meta.json");
+      const meta = JSON.parse(await readFile(metaPath, "utf-8"));
+      const used = Array.isArray(meta.usedPexelsIds) ? meta.usedPexelsIds : [];
+      if (!used.includes(videoId)) used.push(videoId);
+      meta.usedPexelsIds = used.slice(-500);
+      await writeFile(metaPath, JSON.stringify(meta, null, 2));
+    } catch {}
+  }).catch(() => {});
+  return __usedIdsWriteChain;
 }
 
 // === Fetch B-Roll from Pexels (المرحلة 13) ===
@@ -1107,29 +1139,31 @@ export async function fetchPexelsBroll(projectId, brollKeywords, opts = {}) {
   const targetSec = typeof opts.targetSec === "number" ? opts.targetSec : 4;
   const captionText = opts.caption || "";
 
-  // Bias every search with the video's global topic (if available in meta.json).
+  // بند ٣: تنظيف الاستعلام — Pexels API لا يدعم صيغة النفي (-word)؛ كانت تُعامل
+  // كنص عادي وتشوّش النتائج (لقطات "GIRLS POWER" والأطفال). نحذف أي كلمات نفي
+  // قادمة من بيانات/برومبتات قديمة. الاستبعاد مسؤولية فحص Vision أدناه.
+  brollKeywords = String(brollKeywords || "")
+    .split(/\s+/)
+    .filter((w) => w && !w.startsWith("-"))
+    .join(" ");
+  if (!brollKeywords) return null;
+
+  // Bias every search with the video's global topic (if available in meta.json)
+  // + سجل اللقطات المستهلكة عبر المشروع (usedPexelsIds — بند ٣).
   let topicBias = "";
   let topic = "";
+  const projectUsedIds = new Set();
   try {
     const meta = JSON.parse(await readFile(join(process.cwd(), "projects", projectId, "meta.json"), "utf-8"));
     topicBias = meta?.videoContext?.brollBias || "";
     topic = meta?.videoContext?.topic || "";
+    for (const id of (Array.isArray(meta.usedPexelsIds) ? meta.usedPexelsIds : [])) projectUsedIds.add(id);
   } catch {}
 
-  // Compose: [per-sentence keywords] + [topic bias] + [exclusions]
+  // Compose: [per-sentence keywords] + [topic bias]
   let searchQuery = brollKeywords;
   if (topicBias && !searchQuery.toLowerCase().includes(topicBias.toLowerCase().split(/\s+/)[0] || "")) {
     searchQuery = `${brollKeywords} ${topicBias}`;
-  }
-  // Expanded exclusion list — user complaint: women clips still slipping through.
-  const EXCLUSIONS = [
-    "woman", "women", "girl", "girls", "female", "femininity",
-    "child", "children", "kid", "kids", "baby", "babies", "toddler",
-    "lady", "mother", "mom", "mum", "daughter", "sister",
-    "model", "influencer", "makeup", "dress", "lingerie",
-  ];
-  if (!searchQuery.includes("-woman")) {
-    searchQuery += " " + EXCLUSIONS.map(w => `-${w}`).join(" ");
   }
 
   try {
@@ -1149,11 +1183,11 @@ export async function fetchPexelsBroll(projectId, brollKeywords, opts = {}) {
     let videos = await doSearch(searchQuery, true);
     if (videos.length === 0) {
       console.log(`[Pexels] 0 results for specific query — fallback to core keywords (portrait)`);
-      videos = await doSearch(`${coreWords(3)} -woman -women -girl -female`, true);
+      videos = await doSearch(coreWords(3), true);
     }
     if (videos.length === 0) {
       console.log(`[Pexels] still 0 — relaxing orientation (any)`);
-      videos = await doSearch(`${coreWords(2)} -woman -women -girl`, false);
+      videos = await doSearch(coreWords(2), false);
     }
     const data = { videos };
     if (!data.videos || data.videos.length === 0) return null;
@@ -1182,65 +1216,49 @@ export async function fetchPexelsBroll(projectId, brollKeywords, opts = {}) {
       return { v, file, textScore: durScore + resScore + relevanceBias + targetBonus };
     }).sort((a, b) => b.textScore - a.textScore);
 
-    const topCandidates = scored.slice(0, 5).filter(c => c.v?.image);
-
-    // Vision pass — veto any clip containing women/girls/children or that's off-topic.
-    let verified = [];
-    if (anthropicKey && topCandidates.length > 0) {
-      const checks = await Promise.all(topCandidates.map(c =>
-        visionVerifyThumbnail(c.v.image, { caption: captionText, topic })
-      ));
-      verified = topCandidates.map((c, i) => ({ ...c, vision: checks[i] }));
-    } else {
-      // Vision unavailable → fall through to text-only scoring (best effort).
-      verified = topCandidates.map(c => ({ ...c, vision: { hasWomen: false, relevance: 0.5, skip: true } }));
-    }
-
-    let survivors = verified.filter(c =>
-      !c.vision.hasWomen && c.vision.relevance >= 0.55
-    );
-
-    // Variety pass — when multiple proposals in the same batch share
-    // similar keywords, Pexels returns the same top-ranked clip every time
-    // (deterministic). Two mitigations:
-    //   1. exclude any videoId the caller has already consumed in this batch
-    //      (opts.excludeVideoIds is a Set the caller mutates between calls)
-    //   2. randomize among the top-3 finalists instead of always taking #1
+    // بند ٣: منع التكرار عبر المشروع — السجل الدائم (meta.usedPexelsIds) + سجل
+    // الدفعة الحالية (opts.excludeVideoIds) معاً، **قبل** فحص Vision حتى لا
+    // نقيّم لقطات مستهلكة أصلاً. لو الاستبعاد صفّى كل المرشحين، نرخّيه بدل
+    // ما نرجع فاضي.
     const excludeIds = opts.excludeVideoIds instanceof Set ? opts.excludeVideoIds : null;
-    if (excludeIds && excludeIds.size > 0) {
-      const beforeCount = survivors.length;
-      survivors = survivors.filter(c => !excludeIds.has(c.v?.id));
-      if (survivors.length === 0 && beforeCount > 0) {
-        // Everything was already used — relax the exclusion this round
-        // rather than returning null and leaving the slot empty.
-        survivors = verified.filter(c => !c.vision.hasWomen && c.vision.relevance >= 0.55);
-      }
+    const isUsed = (v) => (excludeIds && excludeIds.has(v?.id)) || projectUsedIds.has(v?.id);
+    let pool = scored.filter((c) => c.v?.image && !isUsed(c.v));
+    if (pool.length === 0) pool = scored.filter((c) => c.v?.image);
+
+    // أفضل ٦ مرشحين نصّياً → فحص Vision مقارن بدفعة واحدة (درجتان: مطابقة
+    // الجملة + اتساق الموضوع، ورفض صريح للنساء/الأطفال/اللافتات الأجنبية).
+    const topCandidates = pool.slice(0, 6);
+    let verified;
+    const picks = (anthropicKey && topCandidates.length > 0)
+      ? await visionPickCandidates(topCandidates.map((c) => ({ thumbUrl: c.v.image })), { caption: captionText, topic })
+      : null;
+    if (picks) {
+      verified = topCandidates.map((c, i) => {
+        const p = picks.find((x) => Number(x.i) === i + 1) || {};
+        const sentenceMatch = typeof p.sentenceMatch === "number" ? p.sentenceMatch : 0.5;
+        const topicMatch = typeof p.topicMatch === "number" ? p.topicMatch : 0.5;
+        return { ...c, vision: { reject: !!p.reject, relevance: sentenceMatch * 0.6 + topicMatch * 0.4, why: p.why || "" } };
+      });
+    } else {
+      // Vision غير متاح/فشل → تقييم نصي فقط (أفضل جهد، بلا رفض بصري).
+      verified = topCandidates.map((c) => ({ ...c, vision: { reject: false, relevance: 0.5, skip: true } }));
     }
 
-    // Rank survivors by combined score (vision weighted heavily — user explicitly
-    // asked for better fit). Fallback to text-only top if nothing survives.
-    const ranked = (survivors.length > 0 ? survivors : verified.filter(c => !c.vision.hasWomen))
-      .map(c => ({ ...c, finalScore: c.textScore + (c.vision.relevance * 100) }))
+    // العتبة: أفضل مرشح غير مرفوض وفوق 0.5 يفوز — مو أول واحد يعدّي.
+    // لو ما فيه ناجح فوق العتبة نرجع null حتى يجرّب المستدعي الاستعلام البديل
+    // (altKeywords) قبل أي fallback عام.
+    const VISION_THRESHOLD = 0.5;
+    const ranked = verified
+      .filter((c) => !c.vision.reject)
+      .map((c) => ({ ...c, finalScore: (c.vision.relevance * 100) + c.textScore * 0.2 }))
       .sort((a, b) => b.finalScore - a.finalScore);
-
-    // Pick from the top-3 with weighted randomness (60% top, 30% second,
-    // 10% third) — keeps quality high but breaks the "same query → same clip"
-    // tie. Falls back to ranked[0] when fewer than 3 survive.
-    const pickFromTop = (arr) => {
-      if (arr.length === 0) return null;
-      if (arr.length === 1) return arr[0];
-      const r = Math.random();
-      if (arr.length === 2) return r < 0.7 ? arr[0] : arr[1];
-      if (r < 0.6) return arr[0];
-      if (r < 0.9) return arr[1];
-      return arr[2];
-    };
-    const best = pickFromTop(ranked.slice(0, 3));
+    const best = ranked.find((c) => c.vision.skip || c.vision.relevance >= VISION_THRESHOLD) || null;
     if (!best || !best.file?.link) {
-      console.warn("[Pexels] all candidates vetoed for query:", searchQuery.slice(0, 80));
+      console.warn("[Pexels] no candidate passed comparative vision for query:", searchQuery.slice(0, 80));
       return null;
     }
     if (excludeIds && best.v?.id) excludeIds.add(best.v.id);
+    if (best.v?.id) { projectUsedIds.add(best.v.id); persistUsedPexelsId(projectId, best.v.id); }
 
     const video = best.v;
     const videoFile = best.file;
@@ -1350,7 +1368,12 @@ export async function generateMotionCode(projectId, motionProposals) {
           const captionText = proposal.chunkCount > 1
             ? (proposal.motionDescription || segmentsData[proposal.segmentIndex]?.text || "")
             : (segmentsData[proposal.segmentIndex]?.text || proposal.motionDescription || "");
-          const result = await fetchPexelsBroll(projectId, proposal.brollKeywords, { caption: captionText, excludeVideoIds: batchUsedPexelsIds });
+          // بند ٣: الاستعلام الأساسي ثم البديل (زاوية بصرية ثانية) قبل أي fallback عام.
+          let result = await fetchPexelsBroll(projectId, proposal.brollKeywords, { caption: captionText, excludeVideoIds: batchUsedPexelsIds });
+          if (!result && proposal.altKeywords) {
+            console.log(`[${tag}] primary query failed → trying altKeywords:`, proposal.altKeywords);
+            result = await fetchPexelsBroll(projectId, proposal.altKeywords, { caption: captionText, excludeVideoIds: batchUsedPexelsIds });
+          }
           if (result && result.filename) {
             brollFile = result.filename;
             console.log(`[${tag}] Pexels downloaded:`, brollFile, result.visionScore ? `(vision=${result.visionScore.toFixed(2)})` : "");
@@ -1430,7 +1453,7 @@ export async function generateMotionCode(projectId, motionProposals) {
    - "تحدث عن القهوة" → imageSearch: "coffee cup espresso"
    - "تحدث عن الصحة" → imageSearch: "healthy food vegetables"
    - "تحدث عن التقنية" → imageSearch: "laptop technology desk"
-   - أضف -woman -women -girl -girls -female -child -children -kid -kids -baby -lady لمنع ظهور نساء أو بنات أو أطفال (الرجال مسموحين)
+   - كلمات إيجابية فقط — لا تضف كلمات نفي (الاستبعاد يتم بفحص بصري تلقائي)
 
 3. إذا ما لقيت شي مناسب (نادر) → لا تضيف أي واحد فيهم
 
@@ -1491,7 +1514,7 @@ export async function generateMotionCode(projectId, motionProposals) {
       try {
         const pexelsKey = process.env.PEXELS_API_KEY;
         if (pexelsKey) {
-          const searchQ = encodeURIComponent(motionData.imageSearch + " -woman -women -girl -girls -female -child -children -kid -kids -baby -lady");
+          const searchQ = encodeURIComponent(motionData.imageSearch);
           const imgRes = await fetch(
             `https://api.pexels.com/v1/search?query=${searchQ}&per_page=3&size=small`,
             { headers: { Authorization: pexelsKey } }
@@ -1518,7 +1541,7 @@ export async function generateMotionCode(projectId, motionProposals) {
       try {
         const pexelsKey = process.env.PEXELS_API_KEY;
         if (pexelsKey) {
-          const searchQ = encodeURIComponent(motionData.circleImageSearch + " -woman -women -girl -girls -female -child -children -kid -kids -baby -lady");
+          const searchQ = encodeURIComponent(motionData.circleImageSearch);
           const imgRes = await fetch(`https://api.pexels.com/v1/search?query=${searchQ}&per_page=3&size=small`, { headers: { Authorization: pexelsKey } });
           const imgData = await imgRes.json();
           if (imgData.photos?.[0]) {

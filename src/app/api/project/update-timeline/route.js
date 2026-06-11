@@ -53,16 +53,23 @@ const WORD_TAIL_PAD = 0.10;
 const L5_LONG_WORD_SEC = 1.5;
 const L5_MAX_TAIL_SEC = 1.0;
 
-function anchorDecisionToWords(dec, speechBlocks) {
+function anchorDecisionToWords(dec, speechBlocks, removeRanges = []) {
     if (dec.status !== "keep") return dec;
     const tol = 0.15;
+    // بند ٥: كلمة حذفها المستخدم صراحةً (منتصفها داخل نطاق remove) لا تدخل في
+    // التثبيت — وإلا التولرنس (±0.15) + البادينج (+0.10) "يبلعون" حذفاً قصيراً
+    // بمدة كلمة (~0.3ث) ويرجّعونه داخل المقطع المجاور فيضيع الحذف نهائياً.
+    const midInRemoved = (w) => {
+        const mid = (w.start_time + (w.end_time ?? w.start_time)) / 2;
+        return removeRanges.some(r => mid > r.start + 0.01 && mid < r.end - 0.01);
+    };
     const words = [];
     for (const b of (speechBlocks || [])) {
         for (const w of (b.words || [])) {
             const ws = w.start_time;
             if (ws == null) continue;
             // start-based inclusion (idempotent under L5)
-            if (ws >= dec.start - tol && ws <= dec.end + tol) words.push(w);
+            if (ws >= dec.start - tol && ws <= dec.end + tol && !midInRemoved(w)) words.push(w);
         }
     }
     if (!words.length) return dec;
@@ -76,13 +83,23 @@ function anchorDecisionToWords(dec, speechBlocks) {
     if (lastDur > L5_LONG_WORD_SEC) {
         end = last.start_time + Math.min(L5_MAX_TAIL_SEC, lastDur) + WORD_TAIL_PAD;
     }
+    // بند ٥: حدود المقطع المثبَّت لا تمتد إطلاقاً لداخل نطاق حذفه المستخدم —
+    // النهاية تتوقف عند بداية الحذف اللاحق، والبداية عند نهاية الحذف السابق.
+    for (const r of removeRanges) {
+        if (r.start >= dec.end - 0.01 && end > r.start) end = r.start;
+        if (r.end <= dec.start + 0.01 && start < r.end) start = r.end;
+    }
     if (end <= start + 0.05) end = start + 0.05; // guard
     return { ...dec, start, end };
 }
 
 function anchorSegmentsToWords(decisions, speechBlocks) {
     if (!Array.isArray(speechBlocks) || speechBlocks.length === 0) return decisions;
-    return decisions.map(d => anchorDecisionToWords(d, speechBlocks));
+    // نطاقات الحذف الصريحة من قرارات المستخدم — تُمرَّر لكل تثبيت keep.
+    const removeRanges = decisions
+        .filter(d => d.status === "remove")
+        .map(d => ({ start: d.start, end: d.end }));
+    return decisions.map(d => anchorDecisionToWords(d, speechBlocks, removeRanges));
 }
 
 export async function POST(request) {

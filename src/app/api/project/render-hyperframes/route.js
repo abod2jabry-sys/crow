@@ -823,8 +823,14 @@ export async function POST(request) {
     const hfDir = join(projectDir, "hyperframes");
     if (!existsSync(hfDir)) await mkdir(hfDir, { recursive: true });
     const indexPath = join(hfDir, "index.html");
-    // النمطان الجديدان بلا هوك: captions[0] يُعرض ككابشن عادي + لا هدلاين هوك.
-    const noHook = meta.mode === "split-broll" || meta.mode === "broll-only";
+    // بند ٤ (data-driven): نفس قاعدة المعاينة حرفياً — النمطان الجديدان بلا هوك
+    // افتراضياً، إلا لو المستخدم فعّله (meta.hookEnabled أو هدلاين موجود).
+    const isOverlayMode = meta.mode === "split-broll" || meta.mode === "broll-only";
+    // العلم الصريح (hookEnabled true/false) يتغلب؛ وإلا نستدل بوجود هدلاين فعلي.
+    const hookOn = meta.hookEnabled === true ? true
+      : meta.hookEnabled === false ? false
+      : !!(headlines && headlines[0]);
+    const noHook = isOverlayMode && !hookOn;
     const html = buildMasterHtml({
       projectId, totalSec, videoInfo, motionsPlan, brollsPlan,
       captions, headlines, headlineStyle, baseUrl, audioTracks,

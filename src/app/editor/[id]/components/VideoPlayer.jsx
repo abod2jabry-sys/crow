@@ -73,9 +73,15 @@ function VideoPlayer({
     [customFontsKey]
   );
   const fontFamily = getFontFamily(fontId || DEFAULT_FONT_ID, customFonts);
-  // النمطان الجديدان (split-broll / broll-only) بلا هوك: captions[0] يُعرض ككابشن
-  // عادي، وتُكتم أوفرلايات الهوك/الهدلاين في المعاينة (يطابق الرندر).
-  const noHook = project?.mode === "split-broll" || project?.mode === "broll-only";
+  // بند ٤ (data-driven): الحجب يُبنى على البيانات مو على النمط. النمطان الجديدان
+  // (split-broll / broll-only) افتراضياً بلا هوك، لكن لو المستخدم فعّل الهوك
+  // (meta.hookEnabled أو وجود هدلاين فعلي) يظهر فوراً — نفس القاعدة في الرندر.
+  const isOverlayMode = project?.mode === "split-broll" || project?.mode === "broll-only";
+  // العلم الصريح (hookEnabled true/false) يتغلب؛ وإلا نستدل بوجود هدلاين فعلي.
+  const hookOn = project?.hookEnabled === true ? true
+    : project?.hookEnabled === false ? false
+    : !!(project?.headlines?.[0]);
+  const noHook = isOverlayMode && !hookOn;
 
   // Register @font-face for any user-uploaded fonts so the editor preview
   // can render them. The same fonts get re-registered in master.html at

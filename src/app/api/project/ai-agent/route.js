@@ -98,7 +98,7 @@ const TOOLS = [
       type: "object",
       properties: {
         segmentIndex: { type: "number" },
-        brollKeywords: { type: "string", description: "كلمات بحث Pexels بالإنجليزية، يجب تنتهي بـ '-woman -women -girl -girls -female -child -children -kid -kids -baby -lady' لمنع النساء/البنات/الأطفال (الرجال مسموحين). مثال: 'coffee cup brewing -woman -women -girl -female -child -kid -baby -lady'" },
+        brollKeywords: { type: "string", description: "كلمات بحث Pexels بالإنجليزية: 2-4 كلمات تصف **مشهداً ملموساً قابلاً للتصوير** مشتقاً من نية المستخدم + معنى الجملة + موضوع الفيديو (مو ترجمة حرفية لكلام المستخدم). كلمات إيجابية فقط — ممنوع كلمات النفي مثل -woman (الاستبعاد يتم بفحص بصري تلقائي). مثال: 'coffee cup brewing'" },
         type: { type: "string", enum: ["broll", "split"], description: "broll = ملء الشاشة، split = سبلت سكرين" },
       },
       required: ["segmentIndex", "brollKeywords"],
@@ -133,9 +133,21 @@ const TOOLS = [
       type: "object",
       properties: {
         time: { type: "number", description: "وقت اللقطة المحدّدة بالثواني (من المقطع المحدّد)" },
-        keywords: { type: "string", description: "كلمات مفتاحية إنجليزية للقطة البديلة" },
+        keywords: { type: "string", description: "كلمات بحث إنجليزية للقطة البديلة: 2-4 كلمات لمشهد ملموس قابل للتصوير، مشتق من **نية المستخدم + سياق الجملة + موضوع الفيديو** — مو ترجمة حرفية لكلامه. كلمات إيجابية فقط (ممنوع كلمات النفي)." },
       },
       required: ["time", "keywords"],
+    },
+  },
+  {
+    name: "regenerate_motion",
+    description: "إعادة توليد موشن محدّد من جديد (يعيد اختيار القالب والتصميم لنفس المكان). استعملها عندما يحدّد المستخدم موشن ويطلب 'غيّره / أعد توليده / سوّه من جديد' بدون تعديل كلمات بعينها. مرّر وقت الموشن المحدّد، واختيارياً وصفاً جديداً للفكرة.",
+    input_schema: {
+      type: "object",
+      properties: {
+        time: { type: "number", description: "وقت الموشن المحدّد بالثواني (من وسم [المقطع المحدّد])" },
+        newDescription: { type: "string", description: "وصف جديد للفكرة بالعربية (اختياري — لو المستخدم طلب تغيير الفكرة)" },
+      },
+      required: ["time"],
     },
   },
   {
@@ -197,6 +209,11 @@ const TOOLS = [
     },
   },
   {
+    name: "enable_hook",
+    description: "تفعيل الهوك (هدلاين + كابشن افتتاحي) على مشروع سبلت/بيرول بلا هوك. يولّد هدلاين تلقائياً ويظهر الهوك فوراً بالمعاينة والرندر. استعملها لما يطلب المستخدم 'أضف هوك' في مشروع من هذه الأنماط.",
+    input_schema: { type: "object", properties: {} },
+  },
+  {
     name: "send_message",
     description: "أرسل رسالة نصية للمستخدم لتشرح ما فعلت أو تطلب توضيحاً. استعمل لما تنتهي من تنفيذ كل الأدوات.",
     input_schema: {
@@ -217,12 +234,14 @@ const TOOL_TO_ACTION = {
   add_image: (input) => ({ type: "add_image", segmentIndex: input.segmentIndex, query: input.query, brollType: input.type || "broll" }),
   remove_motion: (input) => ({ type: "remove_motion", motionIndex: input.motionIndex }),
   replace_broll: (input) => ({ type: "replace_broll", time: input.time, keywords: input.keywords }),
+  regenerate_motion: (input) => ({ type: "regenerate_motion", time: input.time, newDescription: input.newDescription }),
   set_caption_style: (input) => ({ type: "set_caption_style", value: input.value }),
   set_headline_style: (input) => ({ type: "set_headline_style", value: input.value }),
   set_headline: (input) => ({ type: "set_headline", text: input.text }),
   set_font: (input) => ({ type: "set_font", fontId: input.fontId }),
   edit_motion_text: (input) => ({ type: "edit_motion_text", time: input.time, find: input.find, replace: input.replace, newText: input.newText }),
   remove_gaps: () => ({ type: "remove_gaps" }),
+  enable_hook: () => ({ type: "enable_hook" }),
   send_message: (input) => ({ type: "message", text: input.text }),
 };
 
@@ -234,7 +253,7 @@ const SYSTEM_PROMPT = `أنت "وكيل المونتاج" — مساعد ذكي 
 3. **سؤال للتوضيح فقط لو لازم** — لو الطلب واضح، نفّذ مباشرة. لو غامض جداً، اسأل بـ send_message.
 4. **القاعدة الذهبية للهوك** — لا تضيف موشن أو بي رول على المقاطع الأولى (segmentIndex 0 و 1). تظل نظيفة.
 5. **استعمل send_message في الآخر** — بعد كل الأدوات، أرسل رسالة قصيرة بالعربية تلخّص ما فعلت.
-6. **⛔ لا نساء، لا بنات، لا أطفال** — أي brollKeywords لازم تنتهي بـ "-woman -women -girl -girls -female -child -children -kid -kids -baby -lady". الرجال مسموحين.
+6. **⛔ لا نساء، لا بنات، لا أطفال** — الاستبعاد يتم تلقائياً بفحص بصري (Vision) بعد البحث. **لا تضف كلمات نفي** مثل "-woman" للاستعلام — Pexels لا يدعمها وتشوّش النتائج. اكتب كلمات إيجابية فقط، ولو احتجت أشخاصاً فضّل "man / male hands" صراحة.
 
 ## ⛔ قواعد ممنوعة (لا تنتهكها أبداً):
 
@@ -286,6 +305,7 @@ const SYSTEM_PROMPT = `أنت "وكيل المونتاج" — مساعد ذكي 
 
 ## 🎯 السياق المرفق من المستخدم (إلزامي — اتبعه حرفياً)
 لو رسالة المستخدم تبدأ بسطر شكله \`[المقطع المحدّد: kind=... time=X–Y s text="..."]\` — هذا يعني أنه حدّد كليب محدد في التايم لاين وكلامه يخصّ **هذا الكليب بالذات فقط**.
+- ⛔ **ممنوع الاعتذار النصي**: وجود \`[المقطع المحدّد]\` مع طلب تعديل = **استدعاء أداة إلزامي في نفس الرد**. لا تكتب أبداً "ما أقدر / للأسف / حدّد اللقطة أولاً" — المقطع محدّد فعلاً والأدوات (\`replace_broll\` / \`regenerate_motion\` / \`edit_motion_text\`) تغطي كل الحالات.
 - **تصرّف على هذا الكليب فقط** عند الوقت \`time\` — لا تلمس أي لقطة/موشن ثاني نهائياً.
 - "غيّرها / بدّلها / لقطة ثانية" على \`kind=broll\` أو \`split\` → استخدم \`replace_broll\` على نفس الـ time (يجيب لقطة بديلة). "غيّرها" على \`kind=motion\` → \`regenerate_motion\` على نفس الموشن. **لا تحذف موشن ولا أي شي ما طلبه المستخدم.**
 - **تعديل كلام الموشن** على \`kind=motion\`: لو المستخدم طلب تغيير الكلمات المكتوبة في الموشن المحدّد — مثل «عدّل الكلمة X لـ Y» أو «خلي النص يقول ...» — استخدم \`edit_motion_text\` على نفس الـ time. مرّر \`find\`+\`replace\` لكلمة واحدة، أو \`newText\` للنص الكامل. (هذا غير \`regenerate_motion\` الذي يعيد اختيار الموشن من الصفر.)
@@ -314,6 +334,14 @@ export async function POST(request) {
 
     const projectDir = join(process.cwd(), "projects", projectId);
 
+    // بند ٦: نمط المشروع يفرّع التحليل والأدوات — split-broll/broll-only بلا موشن.
+    let projectMode = "ai";
+    try {
+      const meta = JSON.parse(await readFile(join(projectDir, "meta.json"), "utf-8"));
+      projectMode = meta.mode || "ai";
+    } catch {}
+    const isOverlayMode = projectMode === "split-broll" || projectMode === "broll-only";
+
     // Build context (segments + motion + headline summary)
     const segmentsList = (segments || [])
       .filter((s) => s.type !== "silence")
@@ -327,8 +355,14 @@ export async function POST(request) {
       let finalData = {};
       try { finalData = JSON.parse(await readFile(join(projectDir, "final_segments.json"), "utf-8")); } catch {}
       const MAX_OVERLAY_SEC = 2;
+      // بند ٦: نضيف وقت كل عنصر وكلمات بحثه — يلزم لمراجعة اللقطات مقابل جُملها.
       motionInfo = mc
-        .map((m, i) => `motion[${i}]: type=${m.type} seg=${m.segmentIndex} desc="${(m.motionDescription || "").substring(0, 40)}"`)
+        .map((m, i) => {
+          const seg = finalData?.segments?.[m.segmentIndex];
+          const st = m.customStartTime != null ? m.customStartTime : (seg?.outputStart ?? seg?.start ?? 0);
+          const kw = m.brollKeywords ? ` kw="${String(m.brollKeywords).substring(0, 40)}"` : "";
+          return `motion[${i}]: type=${m.type} seg=${m.segmentIndex} time=${(+st).toFixed(1)}s${kw} desc="${(m.motionDescription || "").substring(0, 40)}"`;
+        })
         .join("\n");
       const ranges = mc.map((m, i) => {
         const seg = finalData?.segments?.[m.segmentIndex];
@@ -420,7 +454,18 @@ ${headlineInfo || "(لا يوجد)"}
 - ❌ **مفاهيم عامة** (تقنية، صحة، طبيعة) → Pexels.
 - ❌ مع أي \`add_motion\` — الموشن ما يحتاج صورة من المستخدم.
 
+${isOverlayMode ? `## 🎛️ نمط المشروع: ${projectMode} (إلزامي — يغيّر قواعد التحليل)
+هذا المشروع من نمط **${projectMode === "broll-only" ? "بيرول كامل" : "سبلت + بيرول"}**: كل الفيديو مغطّى بلقطات ${projectMode === "broll-only" ? "بيرول ملء الشاشة" : "سبلت"} تتابع الكلام.
+- 🚫 **ممنوع اقتراح أو إضافة موشن جرافيكس نهائياً** في هذا النمط — لا تذكر كلمة "موشن" في أي اقتراح.
+- قاعدة الهوك (segmentIndex 0 و1 محظورة) **لا تنطبق** هنا إلا إذا كان فيه هوك مفعّل.
+
 ## 🎬 تحليل أولي للمشروع (لما المستخدم يفتح الشات لأول مرة):
+أعطه **قائمة مرتبة قصيرة** بهذه المحاور فقط:
+1. **مراجعة اللقطات مقابل جُملها**: راجع قسم "العناصر البصرية" — كل لقطة كلماتها (brollKeywords) ما تخدم جملتها أو موضوع الفيديو → سطر واحد + زر استبدال جاهز بكلمات أذكى: \`{{زر: بدّل اللقطة عند الثانية T بكلمات "concrete english scene"}} {{وين: T}}\` (T = وقت اللقطة بثواني الإخراج).
+2. **إضافة تغطية ناقصة**: شيء مذكور بالفيديو بلا لقطة تعبّر عنه (منتج/رقم/مقارنة) → زر إضافة: \`{{زر: ضيف لقطة عند جملة (نص الجملة) بكلمات "..."}}\`.
+${projectMode === "split-broll" ? `3. **اقتراح هوك** (إن كان مناسباً والفيديو بلا هوك): \`{{زر: أضف هوك للفيديو}}\` — ينفَّذ عبر أداة \`enable_hook\`.` : ""}
+**شكل الرد:** قائمة نقطية قصيرة، كل نقطة سطر واحد + زر واحد. بدون "نحتاج" أو "ممكن".`
+: `## 🎬 تحليل أولي للمشروع (لما المستخدم يفتح الشات لأول مرة):
 
 إذا كانت هذه أول رسالة ولم يسأل سؤال محدد، أعطه **قائمة مرتبة قصيرة** من العناصر العملية فقط:
 
@@ -428,7 +473,7 @@ ${headlineInfo || "(لا يوجد)"}
 2. **لقطات يحتاج يرفعها** (منتج/موقع/لوقو خاص به) — كل واحدة بـ \`{{رفع: ...}}\`.
 3. **لقطات Pexels مقترحة** (مفاهيم عامة بدون bي رول) — كل واحدة بزر يضيفها من Pexels.
 
-**شكل الرد:** قائمة نقطية قصيرة، كل نقطة سطر واحد + زر واحد. بدون فقرات شرح طويلة، بدون "نحتاج" أو "ممكن".`;
+**شكل الرد:** قائمة نقطية قصيرة، كل نقطة سطر واحد + زر واحد. بدون فقرات شرح طويلة، بدون "نحتاج" أو "ممكن".`}`;
 
     const client = new Anthropic({ apiKey });
 
@@ -464,7 +509,8 @@ ${headlineInfo || "(لا يوجد)"}
             cache_control: { type: "ephemeral" }, // 90% cost reduction on subsequent calls
           },
         ],
-        tools: TOOLS,
+        // بند ٦: أنماط السبلت/البيرول بلا موشن — نحجب الأداة نفسها مو بس البرومبت.
+        tools: isOverlayMode ? TOOLS.filter((t) => t.name !== "add_motion") : TOOLS,
         messages: conversation,
       });
 

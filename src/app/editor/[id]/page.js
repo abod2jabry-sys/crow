@@ -324,6 +324,12 @@ export default function EditorPage({ params }) {
   // Keep refs so useEffect closures always use latest version without changing deps array size
   const origToOutRef = useRef(originalToOutput);
   origToOutRef.current = originalToOutput;
+  // بند ٥: النطاقات المحذوفة من حالة التايم لاين المحلية (بالوقت الأصلي) —
+  // يقرأها مشغّل segment-skip كل نبضة ليقفز الكلمة لحظة حذفها (قبل الحفظ).
+  const removedRangesRef = useRef([]);
+  removedRangesRef.current = (timelineItems || [])
+    .filter(t => t.type === "remove")
+    .map(t => ({ start: t.start, end: t.end }));
   const previewUrlRef = useRef(previewVideoUrl);
   previewUrlRef.current = previewVideoUrl;
   // Compare mode: when on, the LEFT video in the side-by-side view is the
@@ -422,6 +428,9 @@ export default function EditorPage({ params }) {
     newItems.splice(itemIdx, 1, ...replacements);
     setTimelineItems(newItems);
     setHasUnsavedChanges(true);
+    // بند ٥: حذف الكلمات حفظ فوري — يتجاوز debounce الـ600ms حتى لا يقرأ
+    // المشغّل segmentData قديمة وتُسمع الكلمة المحذوفة.
+    immediateSaveRef.current = true;
     toast.success("✂️ تم حذف الكلمات");
   }, [timelineItems, pushUndo]);
 
@@ -458,6 +467,7 @@ export default function EditorPage({ params }) {
     newItems.splice(itemIdx, 1, ...replacements);
     setTimelineItems(newItems);
     setHasUnsavedChanges(true);
+    immediateSaveRef.current = true; // بند ٥: نفس قاعدة الحذف — حفظ فوري
     toast.success("↩️ رجّعت الكلمة");
   }, [timelineItems, pushUndo]);
 
@@ -560,6 +570,8 @@ export default function EditorPage({ params }) {
   // --- Save & Rebuild Timeline ---
   const saveInProgressRef = useRef(false);
   const rebuildTimerRef = useRef(null);
+  // بند ٥: علم "حفظ فوري" — حذف/إرجاع الكلمات يرفعه فيتجاوز debounce الحفظ.
+  const immediateSaveRef = useRef(false);
   const [rebuildingPreview, setRebuildingPreview] = useState(false);
 
   // Helper: build decisions/silences from current timelineItems
@@ -1052,9 +1064,34 @@ export default function EditorPage({ params }) {
         case "regenerate_motion":
           setRegenerating(true);
           try {
-            await fetch("/api/process", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({projectId, step: 5}) });
+            // بند ٢: مع time نعيد توليد الموشن المحدّد فقط (endpoint regenerate-motion
+            // الجاهز)؛ بدون time نبقي السلوك القديم (إعادة توليد كل الموشن، step 5).
+            if (action.time != null) {
+              const codes = project?.motionCodes || [];
+              const segs = project?.segmentData?.segments || [];
+              const t = Number(action.time) || 0;
+              let bestIdx = -1, bestDist = Infinity;
+              codes.forEach((m, i) => {
+                if (m.type !== "motion") return;
+                const seg = segs[m.segmentIndex];
+                const s = m.customStartTime != null ? m.customStartTime : (m.originalStartTime ?? seg?.start ?? 0);
+                const d = Math.abs(s - t);
+                if (d < bestDist) { bestDist = d; bestIdx = i; }
+              });
+              if (bestIdx < 0) { resultParts.push("❌ ما لقيت موشن عند هذا الوقت"); setRegenerating(false); break; }
+              const r = await fetch("/api/project/regenerate-motion", {
+                method: "POST", headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ projectId, motionIndex: bestIdx, newDescription: action.newDescription }),
+              });
+              const rd = await r.json();
+              if (rd.error) { resultParts.push("❌ فشل إعادة التوليد: " + rd.error); setRegenerating(false); break; }
+              resultParts.push("✅ أعدت توليد الموشن");
+            } else {
+              await fetch("/api/process", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({projectId, step: 5}) });
+            }
             const d = await fetch(`/api/project?id=${projectId}`).then(r=>r.json()); setProject(d); setRegenerating(false);
-          } catch(e) { setRegenerating(false); }
+            window.dispatchEvent(new CustomEvent("hf:project-changed"));
+          } catch(e) { setRegenerating(false); resultParts.push("❌ فشل إعادة التوليد: " + e.message); }
           break;
         case "replace_broll": {
           // ف١٦: استبدال بي رول محدّد بلقطة جديدة من Pexels (نفس المكان).
@@ -1062,10 +1099,10 @@ export default function EditorPage({ params }) {
             const codes = project?.motionCodes || [];
             const segs = project?.segmentData?.segments || [];
             const t = Number(action.time) || 0;
-            // أوجد فهرس البي رول الأقرب للوقت المطلوب.
+            // أوجد فهرس البي رول/السبلت الأقرب للوقت المطلوب (بند ٢: split يُطابَق أيضاً).
             let bestIdx = -1, bestDist = Infinity;
             codes.forEach((m, i) => {
-              if (m.type !== "broll") return;
+              if (m.type !== "broll" && m.type !== "split") return;
               const seg = segs[m.segmentIndex];
               const s = m.customStartTime != null ? m.customStartTime : (m.originalStartTime ?? seg?.start ?? 0);
               const d = Math.abs(s - t);
@@ -1112,6 +1149,20 @@ export default function EditorPage({ params }) {
           } catch(e) { resultParts.push("❌ فشل تعديل نص الموشن: " + e.message); }
           break;
         }
+        case "enable_hook":
+          // بند ٤/٦: تفعيل الهوك على مشروع سبلت من الشات — نفس مسار زر اللوحة.
+          try {
+            const r = await fetch("/api/project/update-headline", {
+              method: "POST", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ projectId, enableHook: true }),
+            });
+            const rd = await r.json();
+            if (rd.error) { resultParts.push("❌ فشل تفعيل الهوك: " + rd.error); break; }
+            const proj = await fetch(`/api/project?id=${projectId}`).then(x => x.json()); setProject(proj);
+            seekTo(0, { isOutputTime: true });
+            resultParts.push("✅ أضفت الهوك — يظهر الآن بالمعاينة والرندر");
+          } catch(e) { resultParts.push("❌ فشل تفعيل الهوك: " + e.message); }
+          break;
         case "set_caption_style":
           if (["netflix", "creator", "wordbyword"].includes(action.value)) setCaptionStyle(action.value);
           break;
@@ -1646,6 +1697,16 @@ export default function EditorPage({ params }) {
       const segs = project?.segmentData?.segments;
       const isSegmentSkip = !showOriginal && (!previewUrlRef.current || compareModeRef.current) && segs?.length;
       if (isSegmentSkip) {
+        // بند ٥ (قفز تفاؤلي): النطاقات المحذوفة تُقرأ من حالة timelineItems
+        // المحلية فوراً — لا ننتظر حفظ السيرفر وتحديث segmentData. لحظة حذف
+        // كلمة، المشغّل يقفزها مباشرة حتى لو الحفظ لسه شغال.
+        if (!video.paused) {
+          const hit = removedRangesRef.current.find(r => raw >= r.start + 0.01 && raw < r.end - 0.01);
+          if (hit) {
+            video.currentTime = hit.end + 0.01;
+            return;
+          }
+        }
         const inSeg = segs.find(s => raw >= s.start - 0.02 && raw <= s.end + 0.02);
         if (!inSeg && !video.paused) {
           const next = segs.find(s => s.start > raw);
@@ -1774,7 +1835,11 @@ export default function EditorPage({ params }) {
   useEffect(() => {
     if (!hasUnsavedChanges) return;
     if (rebuildTimerRef.current) clearTimeout(rebuildTimerRef.current);
-    rebuildTimerRef.current = setTimeout(() => { handleSaveAndRebuild(); }, 600);
+    // بند ٥: حذف الكلمات يحفظ فوراً (delay 0 — بعد اكتمال الرندر بالحالة
+    // الجديدة) بدل 600ms، حتى يقرأ المشغّل segmentData المحدّثة بأسرع وقت.
+    const delay = immediateSaveRef.current ? 0 : 600;
+    immediateSaveRef.current = false;
+    rebuildTimerRef.current = setTimeout(() => { handleSaveAndRebuild(); }, delay);
     return () => { if (rebuildTimerRef.current) clearTimeout(rebuildTimerRef.current); };
   }, [hasUnsavedChanges, handleSaveAndRebuild]);
 

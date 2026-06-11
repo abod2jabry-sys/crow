@@ -85,6 +85,7 @@ function HookSidebar({ hookStyle, setHookStyle, headlineStyle, setHeadlineStyle,
   const headlines = project?.headlines || [];
 
   const [fetchingSplit, setFetchingSplit] = useState(false);
+  const [enablingHook, setEnablingHook] = useState(false); // بند ٤
 
   const refreshProject = async () => {
     try { const p = await fetch(`/api/project?id=${projectId}`).then((r) => r.json()); if (setProject) setProject(p); } catch {}
@@ -179,8 +180,67 @@ function HookSidebar({ hookStyle, setHookStyle, headlineStyle, setHeadlineStyle,
     </div>
   );
 
+  // بند ٤: مشاريع split-broll/broll-only افتراضياً بلا هوك — لكنه قابل للإضافة
+  // on-demand: زر يولّد هدلاين ويرفع meta.hookEnabled فيظهر فوراً بالمعاينة والرندر.
+  const isOverlayMode = project?.mode === "split-broll" || project?.mode === "broll-only";
+  const hookOn = project?.hookEnabled === true ? true
+    : project?.hookEnabled === false ? false
+    : !!(project?.headlines?.[0]);
+  const toggleHook = async (enable) => {
+    setEnablingHook(true);
+    try {
+      const r = await fetch("/api/project/update-headline", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ projectId, [enable ? "enableHook" : "disableHook"]: true }),
+      });
+      const d = await r.json();
+      if (d.error) toast.error("❌ " + d.error);
+      else {
+        toast.success(enable ? "✅ أضفت الهوك — يظهر الآن بالمعاينة والرندر" : "تم إيقاف الهوك");
+        await refreshProject();
+        if (enable && seekTo) { try { seekTo(0, { isOutputTime: true }); } catch { seekTo(0); } }
+      }
+    } catch (e) { toast.error("❌ " + e.message); }
+    setEnablingHook(false);
+  };
+
+  if (isOverlayMode && !hookOn) {
+    return (
+      <div style={{ padding: "10px" }}>
+        <p style={{ fontSize: "12px", color: "var(--text-secondary)", margin: "0 0 10px" }}>
+          هذا المشروع ({project?.mode === "broll-only" ? "بيرول كامل" : "سبلت"}) بدون هوك افتراضياً — تقدر تضيفه بضغطة وحدة.
+        </p>
+        <button
+          onClick={() => toggleHook(true)}
+          disabled={enablingHook}
+          style={{
+            width: "100%", fontSize: "12px", fontWeight: 800, padding: "10px",
+            borderRadius: "8px", cursor: enablingHook ? "default" : "pointer",
+            background: enablingHook ? "rgba(124,58,237,0.15)" : "#7c3aed",
+            color: enablingHook ? "#a78bfa" : "#fff", border: "none",
+          }}
+        >
+          {enablingHook ? "⏳ جاري توليد الهوك..." : "➕ أضف هوك للفيديو"}
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div style={{ padding: "10px" }}>
+      {isOverlayMode && hookOn && (
+        <button
+          onClick={() => toggleHook(false)}
+          disabled={enablingHook}
+          style={{
+            width: "100%", fontSize: "11px", fontWeight: 700, padding: "7px", marginBottom: "10px",
+            borderRadius: "6px", cursor: "pointer",
+            background: "rgba(239,68,68,0.12)", color: "#f87171", border: "1px solid rgba(239,68,68,0.3)",
+          }}
+        >
+          🗑 شِل الهوك (يرجع المشروع بدون هوك)
+        </button>
+      )}
       <p style={{ fontSize: "12px", color: "var(--text-secondary)", margin: "0 0 10px" }}>
         اختر شكل افتتاحية الفيديو (اللوك). كل لوك له طريقة عرض مختلفة للهوك.
       </p>

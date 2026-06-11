@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { readFile, writeFile } from "fs/promises";
 import { join } from "path";
-import { fetchPexelsBroll } from "../../process/ai-helpers";
+import { fetchPexelsBroll, translateToEnglish } from "../../process/ai-helpers";
 
 export async function POST(request) {
   try {
@@ -14,8 +14,10 @@ export async function POST(request) {
     const projectDir = join(process.cwd(), "projects", projectId);
     const motionCodes = JSON.parse(await readFile(join(projectDir, "motion_codes.json"), "utf-8"));
 
-    if (motionIndex >= motionCodes.length || motionCodes[motionIndex].type !== "broll") {
-      return NextResponse.json({ error: "Invalid motion index or not a broll type" }, { status: 400 });
+    // بند ٢: الاستبدال يشمل لقطات السبلت أيضاً (مو البي رول الكامل فقط).
+    const targetType = motionCodes[motionIndex]?.type;
+    if (motionIndex >= motionCodes.length || (targetType !== "broll" && targetType !== "split")) {
+      return NextResponse.json({ error: "Invalid motion index or not a broll/split type" }, { status: 400 });
     }
 
     // Fetch the caption text for this slot so the Vision verifier knows what the
@@ -27,9 +29,12 @@ export async function POST(request) {
       if (segs?.segments?.[segIdx]) captionText = segs.segments[segIdx].text || "";
     } catch {}
 
+    // بند ٣ (دفاع إضافي): الشات قد يمرر العربي حرفياً — نترجمه لكلمات بحث
+    // إنجليزية ملموسة قبل Pexels. اللاتيني يمرّ كما هو.
+    const translated = await translateToEnglish(String(newKeywords).trim());
     // ف١٨: بحث ذكي — لو الكلمات محددة جداً وما رجّعت نتيجة، نوسّعها تدريجياً
     // (كامل → كلمتين → كلمة) عشان نجيب لقطة قريبة من المطلوب بدل ما نفشل.
-    const kw = String(newKeywords).trim();
+    const kw = String(translated || newKeywords).trim();
     const words = kw.split(/\s+/).filter(Boolean);
     const queries = [kw];
     if (words.length > 2) queries.push(words.slice(0, 2).join(" "));
