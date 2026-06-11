@@ -16,9 +16,9 @@ import { join } from "path";
 import { exec } from "child_process";
 import { computeOverlayPlan, computeSplitRuns } from "@/lib/overlay-timing";
 import { buildLayerParts, buildSubCompositionHtml, computeTransitionPlan } from "@/lib/broll-layer";
+import { buildCaptionParts, buildCaptionSubCompositionHtml, computeHookHits } from "@/lib/caption-layer";
 import { HANDOFF_TIMING, HANDOFF_ZOOM_IN_LEAD, HANDOFF_SLIDE_PCT, HANDOFF_SCALE } from "@/lib/motion-handoff";
 import { FONTS, getFontFamily, DEFAULT_FONT_ID, GOOGLE_FONTS_URL } from "@/lib/fonts";
-import { buildDialogueLines } from "@/lib/dialogue-pairs";
 import { ACCUM, stretchEmph, buildHookLines } from "@/lib/accum-hook";
 import { sfxUrl } from "@/lib/sfx-library";
 
@@ -88,80 +88,8 @@ async function concatSegments(projectDir, inputPath, segments, videoInfo) {
   return cutPath;
 }
 
-// Mirror of the caption sub-line splitter we use in LiveCaptionsOverlay —
-// keep them in lock-step so render and preview show identical sub-lines.
-function splitIntoSubLines(cap, maxWords = 4) {
-  const words = (cap.words || []).map(w => ({
-    content: w.text || w.content,
-    outStart: w.globalStart ?? w.startTime ?? cap.startTime,
-    outEnd: w.globalEnd ?? w.endTime ?? cap.endTime,
-  }));
-  if (words.length === 0) return [{ ...cap, words: [], outStart: cap.startTime, outEnd: cap.endTime }];
-  const sentenceEnd = (t) => /[؟?!.؛]$/.test(t || "");
-  const softBreak = (t) => /[،,]$/.test(t || "");
-  const lines = [];
-  let buf = [];
-  const flush = () => {
-    if (!buf.length) return;
-    lines.push({
-      text: buf.map(w => w.content).join(" "),
-      outStart: buf[0].outStart,
-      outEnd: buf[buf.length - 1].outEnd,
-      words: [...buf],
-    });
-    buf = [];
-  };
-  for (let i = 0; i < words.length; i++) {
-    const w = words[i];
-    const next = words[i + 1];
-    buf.push(w);
-    if (sentenceEnd(w.content)) { flush(); continue; }
-    if (softBreak(w.content) && buf.length >= 2 && words.length - i - 1 >= 2) { flush(); continue; }
-    if (next && next.outStart - w.outEnd >= 0.25 && buf.length >= 2) { flush(); continue; }
-    // طلب المستخدم: حد maxWords صارم — لا يتجاوز أبداً (كان فيه استثناء يسمح
-    // بكلمة خامسة لتفادي سطر بكلمة يتيمة؛ أُزيل عشان الكونتنت ≤4 دايماً).
-    if (buf.length >= maxWords) {
-      flush();
-    }
-  }
-  flush();
-  // Bridge tiny gaps + pad the final line — MUST stay byte-identical to
-  // LiveCaptionsOverlay.splitIntoSubLines so the rendered caption windows ==
-  // the live preview (golden rule: preview == render). Previously render cut
-  // each sub-line at its last word's end while the preview bridged small gaps,
-  // so in the MP4 captions blinked off during micro-pauses and felt like they
-  // "stuck"/lagged versus the smooth preview.
-  const MAX_BRIDGE = 0.25, TAIL_PAD = 0.08;
-  for (let j = 0; j < lines.length - 1; j++) {
-    const gap = lines[j + 1].outStart - lines[j].outEnd;
-    if (gap > 0 && gap < MAX_BRIDGE) lines[j].outEnd = lines[j + 1].outStart;
-    else if (gap > 0) lines[j].outEnd = lines[j].outEnd + TAIL_PAD;
-  }
-  if (lines.length) {
-    const last = lines[lines.length - 1];
-    const capEnd = cap.outEnd ?? cap.endTime;
-    last.outEnd = Math.min(capEnd ?? last.outEnd + TAIL_PAD, last.outEnd + TAIL_PAD);
-  }
-  return lines;
-}
-
-// User report: in the rendered video, captions overlapped each other —
-// the previous sub-line stayed on screen while the next one started.
-// In live preview only ONE sub-line is "active" at a time (the seek
-// finder picks the latest match), but in HF render every clip with a
-// data-start/data-duration window plays for that whole window. So if two
-// adjacent sub-lines have outStart_n < outEnd_(n-1), they paint together.
-// Clamp every line's end to the next line's start so each sub-line owns
-// its own window, no overlap.
-function clampNoOverlap(lines) {
-  const TAIL_PAD = 0.0;
-  for (let i = 0; i < lines.length - 1; i++) {
-    if (lines[i].outEnd > lines[i + 1].outStart) {
-      lines[i].outEnd = Math.max(lines[i].outStart + 0.1, lines[i + 1].outStart - TAIL_PAD);
-    }
-  }
-  return lines;
-}
+// بند ١: تقسيم الكابشن لأسطر فرعية صار في src/lib/caption-layer.js (مصدر واحد
+// مع المعاينة) — حُذفت النسخة المكررة من هنا (splitIntoSubLines + clampNoOverlap).
 
 const escapeHtml = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
 
@@ -234,171 +162,47 @@ function buildMasterHtml({ projectId, totalSec, videoInfo, motionsPlan, brollsPl
     }).join("\n");
 
   // ───── Captions ─────
-  // Split each caption into sub-lines (≤4 words) like the live preview.
-  // Each clip + word gets a unique id (HF requires it for the timeline to
-  // track elements). The animation depends on captionStyle:
-  //   creator (default) → per-word stagger + blur ramp (matches preview)
-  //   netflix           → single line on a translucent dark pill, no per-word anim
-  //   wordbyword        → one big word at a time
-  // The hook (caption[0]) ALWAYS uses the per-word drop-in style so the
-  // opening line lands with impact regardless of caption style.
-  // First pass: build a flat list of every sub-line we'll render so we can
-  // clamp adjacent windows and prevent the overlap bug the user reported
-  // ("الكابشن متداخل ببعضه في الفديو المرندر"). Each entry is annotated with
-  // its style so the second pass picks the right rendering path.
+  // بند ١: كل أنماط الكابشن القياسية (creator · hook لوك 1/2 · wordbyword ·
+  // netflix · dialogue) تُبنى في caption-layer.html — **نفس buildCaptionParts**
+  // الذي تعرضه معاينة المحرر في iframe (src/lib/caption-layer.js)، يدمجها
+  // المحرك كـ sub-composition عبر data-composition-src. يبقى في master فقط:
+  // هوك لوك ٣ (كلمات الشاشة السوداء)، الهوك المتراكم (لوك ٤)، critical
+  // moments، الهدلاين، وأصوات hit (الصوت يُمكسج من master — مصدر توقيت واحد).
   const captionBlocks = [];
   const captionAnims = [];
   let capCounter = 0;
 
-  // م١٩: ستايل Dialogue — أسطر بأزواج (سطرين معاً)، يطبّق على كل الكابشن
-  // (بما فيها الهوك) بدون هدلاين. نفس helper المعاينة → الشكل متطابق.
-  if (captionStyle === "dialogue") {
-    const outCapsForDialogue = (captions || []).map((cap) => ({
-      text: cap.text,
-      outStart: cap.startTime,
-      outEnd: cap.endTime,
-      words: (cap.words || []).map((w) => ({
-        content: w.text || w.content,
-        outStart: w.globalStart ?? cap.startTime,
-        outEnd: w.globalEnd ?? cap.endTime,
-      })),
-    }));
-    const dLines = buildDialogueLines(outCapsForDialogue, 0.4);
-    dLines.forEach((l) => {
-      const id = `cap-dlg-${capCounter++}`;
-      const bottomPx = l.slot === 0 ? 540 : 420; // مسرح 1920
-      // كل سطر يظهر عند وقته الخاص (lineStart) ويبقى حتى pairEnd.
-      const dur = Math.max(0.3, l.pairEnd - l.lineStart);
-      captionBlocks.push(`<div id="${id}" class="clip cap-dlg" data-start="${l.lineStart.toFixed(3)}" data-duration="${dur.toFixed(3)}" data-track-index="3" style="position:absolute;left:6%;width:88%;bottom:${bottomPx}px;text-align:center;font-size:88px;font-weight:900;line-height:1.0;color:${l.color};text-shadow:0 7px 0 rgba(0,0,0,0.92);direction:rtl;z-index:25;font-family:${fontFamily};">${escapeHtml(l.text)}</div>`);
-      const from = l.enter === "right" ? "{ x: -260, opacity: 0 }" : "{ y: 110, opacity: 0 }";
-      // ف١٣: حركة أبطأ وأطول (1.8s) بنهاية بطيئة.
-      captionAnims.push(`tl.fromTo("#${id}", ${from}, { x: 0, y: 0, opacity: 1, duration: 1.8, ease: "expo.out", immediateRender: false }, ${l.lineStart.toFixed(3)});`);
-    });
-  } else {
-  const flatLines = [];
-  (captions || []).forEach((cap, capIdx) => {
-    if (capIdx === 0 && !noHook && hookStyle === 4) return;   // accumulating hook built separately below
-    if (capIdx === 0 && !noHook) {
-      // Hook: render words one at a time. Each word is its own "sub-line"
-      // for clamp purposes so a slow speaker doesn't trail one word into
-      // the next.
-      // م١٢: اللوك ٣ يعرض أول ٧ كلمات فقط (شاشة سوداء مركزية)، ثم تختفي.
-      const hookWords = hookStyle === 3 ? (cap.words || []).slice(0, 7) : (cap.words || []);
-      hookWords.forEach((w, wi) => {
-        const next = hookWords[wi + 1];
-        const start = w.globalStart ?? cap.startTime;
-        const end = next ? (next.globalStart ?? w.globalEnd) : (w.globalEnd ?? cap.endTime);
-        flatLines.push({ kind: "hook", outStart: start, outEnd: end, word: w });
-      });
-      return;
-    }
-    if (captionStyle === "wordbyword") {
-      (cap.words || []).forEach((w, wi) => {
-        const next = (cap.words || [])[wi + 1];
-        const start = w.globalStart ?? cap.startTime;
-        const end = next ? (next.globalStart ?? w.globalEnd) : (w.globalEnd ?? cap.endTime);
-        flatLines.push({ kind: "wbw", outStart: start, outEnd: end, word: w });
-      });
-      return;
-    }
-    if (captionStyle === "netflix") {
-      const subs = splitIntoSubLines(cap, 6);
-      subs.forEach((sub) => flatLines.push({ kind: "nf", outStart: sub.outStart, outEnd: sub.outEnd, sub }));
-      return;
-    }
-    const subs = splitIntoSubLines(cap, 4);
-    subs.forEach((sub) => flatLines.push({ kind: "creator", outStart: sub.outStart, outEnd: sub.outEnd, sub }));
-  });
-  // Clamp each line's end to the next one's start — the fix for caption
-  // overlap in the rendered MP4.
-  clampNoOverlap(flatLines);
+  const captionLayerBlock = (captions && captions.length)
+    ? `<div id="caption-layer-host" data-composition-id="caption-layer" data-composition-src="caption-layer.html" data-start="0" data-duration="${totalSec.toFixed(3)}" data-track-index="1" style="position:absolute;inset:0;z-index:24;"></div>`
+    : "";
 
-  // Every caption clip's container id + window end, so we can force an INSTANT
-  // hide at its end (below). Without it, the HF runtime cross-fades clips at
-  // their boundary and the previous sentence lingers (faded) while the next one
-  // appears — the "الجملة ما اختفت قبل اللي بعدها" bug. An explicit opacity:0 at
-  // the clamped end (= next clip's start) gives a hard hand-off.
-  const capClips = [];
-  flatLines.forEach((line) => {
-    const start = line.outStart;
-    const end = line.outEnd;
-    if (line.kind === "hook") {
-      const w = line.word;
-      const id = `cap-hook-${capCounter++}`;
+  // أصوات hit لكلمات الهوك (لوك 1/2) — التوقيت من نفس مصدر مرئيات الطبقة.
+  computeHookHits({ captions, noHook, hookStyle, captionStyle }).forEach((t) => {
+    captionBlocks.push(`<audio data-start="${t.toFixed(3)}" data-duration="0.30" data-track-index="24" data-volume="0.5" src="${sfxUrl("hit2.mp3", baseUrl)}"></audio>`);
+  });
+
+  // هوك لوك ٣: كلمات وسط الشاشة + صوت لكل كلمة (أوفرلاي خاص — خارج الطبقة
+  // الموحّدة، يُترك كما هو بقرار الخطة). أول ٧ كلمات فقط.
+  if (!noHook && hookStyle === 3 && captionStyle !== "dialogue" && captions && captions[0]) {
+    const hookWords = (captions[0].words || []).slice(0, 7);
+    hookWords.forEach((w, wi) => {
+      const next = hookWords[wi + 1];
+      const start = w.globalStart ?? captions[0].startTime;
+      const end = next ? (next.globalStart ?? w.globalEnd) : (w.globalEnd ?? captions[0].endTime);
+      if (start == null || end == null || end <= start) return;
+      const id = `cap-hook3-${capCounter++}`;
       const wid = `${id}-w`;
-      capClips.push({ id, end });
-      if (hookStyle === 3) {
-        // م١٢ اللوك ٣: الكلمة في منتصف الشاشة، أكبر، بدون خلفية (ف١١).
-        captionBlocks.push(`<div id="${id}" class="clip cap-hook3" data-start="${start.toFixed(3)}" data-duration="${(end - start).toFixed(3)}" data-track-index="4" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;direction:rtl;z-index:26;">
+      captionBlocks.push(`<div id="${id}" class="clip cap-hook3" data-start="${start.toFixed(3)}" data-duration="${(end - start).toFixed(3)}" data-track-index="4" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;direction:rtl;z-index:26;">
   <span id="${wid}" style="display:inline-block;font-size:134px;font-weight:900;color:#fff;text-shadow:0 4px 24px rgba(0,0,0,0.9),0 2px 8px rgba(0,0,0,0.7);font-family:${fontFamily};white-space:nowrap;">${escapeHtml(w.text || w.content)}</span>
 </div>`);
-        captionAnims.push(`tl.fromTo("#${wid}", { scale: 0.8, opacity: 0 }, { scale: 1, opacity: 1, duration: 0.14, ease: "power2.out", immediateRender: false }, ${start.toFixed(3)});`);
-        // ف١٤: صوت (hit) مع كل كلمة في هوك الشاشة السوداء.
-        captionBlocks.push(`<audio data-start="${start.toFixed(3)}" data-duration="0.30" data-track-index="24" data-volume="0.5" src="${sfxUrl("hit2.mp3", baseUrl)}"></audio>`);
-        return;
-      }
-      captionBlocks.push(`<div id="${id}" class="clip cap-hook" data-start="${start.toFixed(3)}" data-duration="${(end - start).toFixed(3)}" data-track-index="3" style="position:absolute;left:6%;right:6%;bottom:20.8%;text-align:center;z-index:25;">
-  <span id="${wid}" style="display:inline-block;font-size:90px;font-weight:700;color:#fff;text-shadow:0 4px 24px rgba(0,0,0,0.85),0 2px 8px rgba(0,0,0,0.6);font-family:${fontFamily};opacity:0;">${escapeHtml(w.text || w.content)}</span>
-</div>`);
-      captionAnims.push(`tl.fromTo("#${wid}", { y: 50, opacity: 0 }, { y: 0, opacity: 1, duration: 0.15, ease: "expo.out", immediateRender: false }, ${start.toFixed(3)});`);
-      // ك٥: صوت (hit) مع كل كلمة في كابشن الهوك (لوك 1/2).
+      captionAnims.push(`tl.fromTo("#${wid}", { scale: 0.8, opacity: 0 }, { scale: 1, opacity: 1, duration: 0.14, ease: "power2.out", immediateRender: false }, ${start.toFixed(3)});`);
+      // ف١٤: صوت (hit) مع كل كلمة في هوك الشاشة السوداء.
       captionBlocks.push(`<audio data-start="${start.toFixed(3)}" data-duration="0.30" data-track-index="24" data-volume="0.5" src="${sfxUrl("hit2.mp3", baseUrl)}"></audio>`);
-      return;
-    }
+    });
+  }
 
-    if (line.kind === "wbw") {
-      const w = line.word;
-      const id = `cap-wbw-${capCounter++}`;
-      const wid = `${id}-w`;
-      capClips.push({ id, end });
-      captionBlocks.push(`<div id="${id}" class="clip cap-wbw" data-start="${start.toFixed(3)}" data-duration="${(end - start).toFixed(3)}" data-track-index="3" style="position:absolute;left:6%;right:6%;bottom:23.4%;text-align:center;z-index:24;">
-  <span id="${wid}" style="display:inline-block;font-size:124px;font-weight:900;color:#fff;text-shadow:0 4px 24px rgba(0,0,0,0.85),0 2px 8px rgba(0,0,0,0.6);font-family:${fontFamily};opacity:0;">${escapeHtml(w.content || w.text || "")}</span>
-</div>`);
-      captionAnims.push(`tl.fromTo("#${wid}", { scale: 0.85, opacity: 0 }, { scale: 1, opacity: 1, duration: 0.12, ease: "power2.out", immediateRender: false }, ${start.toFixed(3)});`);
-      return;
-    }
-
-    if (line.kind === "nf") {
-      const sub = line.sub;
-      const id = `cap-nf-${capCounter++}`;
-      capClips.push({ id, end });
-      captionBlocks.push(`<div id="${id}" class="clip cap-nf" data-start="${start.toFixed(3)}" data-duration="${(end - start).toFixed(3)}" data-track-index="3" style="position:absolute;left:6%;right:6%;bottom:23.4%;text-align:center;z-index:24;direction:rtl;">
-  <span style="display:inline-block;font-size:64px;font-weight:700;color:#fff;background:rgba(0,0,0,0.65);padding:12px 28px;border-radius:14px;font-family:${fontFamily};max-width:85%;line-height:1.2;">${escapeHtml(sub.text)}</span>
-</div>`);
-      return;
-    }
-
-    // creator style (per-word stagger)
-    const sub = line.sub;
-    const id = `cap-line-${capCounter++}`;
-    capClips.push({ id, end });
-    // opacity:0 default is REQUIRED: HF renders by seeking the GSAP timeline, and
-    // the per-word fromTo uses immediateRender:false — so a word whose tween hasn't
-    // started yet would otherwise paint at its natural opacity (1) and be visible
-    // before its turn. The live preview hides un-started words (opacity 0), so
-    // without this the render showed the whole line at once / words out of order
-    // ("بتظهر/تختفي كلمة كلمة" غلط). Hidden-by-default → the stagger reveals each
-    // word in turn, matching preview; the line still hides as a whole via tl.set.
-    const wordSpans = (sub.words || []).map((w, wi) => `<span id="${id}-w${wi}" style="display:inline-block;font-size:72px;font-weight:700;color:#fff;text-shadow:0 4px 24px rgba(0,0,0,0.85),0 2px 8px rgba(0,0,0,0.6);font-family:${fontFamily};margin:0 6px;white-space:nowrap;opacity:0;">${escapeHtml(w.content)}</span>`).join("");
-    captionBlocks.push(`<div id="${id}" class="clip cap-line" data-start="${start.toFixed(3)}" data-duration="${(end - start).toFixed(3)}" data-track-index="3" style="position:absolute;left:6%;right:6%;bottom:23.4%;text-align:center;z-index:24;direction:rtl;">
-  ${wordSpans}
-</div>`);
-    const wordCount = (sub.words || []).length;
-    const stagger = wordCount > 1 ? (0.3 / wordCount) : 0;
-    for (let wi = 0; wi < wordCount; wi++) {
-      const wordTime = start + wi * stagger;
-      // Faster entrance (0.4s, was 1.0s): the slow fade let the next line ghost
-      // in while the previous was still on screen. Snappy fade = clean hand-off.
-      captionAnims.push(`tl.fromTo("#${id}-w${wi}", { y: 60, opacity: 0, filter: "blur(8px)" }, { y: 0, opacity: 1, filter: "blur(0px)", duration: 0.4, ease: "power3.out", immediateRender: false }, ${wordTime.toFixed(3)});`);
-    }
-  });
-  // Hard hand-off: hide each caption clip the instant its window ends (= the next
-  // clip's start, since clampNoOverlap made them adjacent). Overrides any default
-  // cross-fade so the previous sentence is fully gone before the next appears.
-  capClips.forEach(({ id, end }) => {
-    captionAnims.push(`tl.set("#${id}", { opacity: 0 }, ${end.toFixed(3)});`);
-  });
-  } // end else (non-dialogue caption styles)
+  // بند ١: حُذف بناء dialogue/hook(1-2)/wordbyword/netflix/creator من هنا —
+  // كله في caption-layer.html (مصدر واحد مع المعاينة).
 
   // م١٢ اللوك ٣: شاشة سوداء شفافة 45% فوق الفيديو طوال نافذة الهوك (أول ٧
   // كلمات) ثم تختفي. تُضاف مرة واحدة مع fade-in/out.
@@ -670,6 +474,8 @@ function buildMasterHtml({ projectId, totalSec, videoInfo, motionsPlan, brollsPl
 
 ${brollLayerBlock}
 
+${captionLayerBlock}
+
 ${transitionsHtml}
 
 ${motionBlocks}
@@ -847,6 +653,24 @@ export async function POST(request) {
       W: videoInfo.width || 1080, H: videoInfo.height || 1920,
       gsapSrc: `${baseUrl}/motion/hyperframes/lib/gsap.min.js`,
     }), "utf-8");
+    // بند ١: طبقة الكابشن الموحّدة — نفس buildCaptionParts الذي يخدم معاينة
+    // المحرر (/api/project/caption-layer)، بصيغة sub-composition بوحدات cqh
+    // على مسرح W×H (container-type:size على جذرها).
+    {
+      const customFont = (customFonts || []).find((f) => f.id === fontId);
+      const capFontFamily = customFont
+        ? `'${customFont.name.replace(/'/g, "")}', 'IBM Plex Sans Arabic', Arial, sans-serif`
+        : getFontFamily(fontId || DEFAULT_FONT_ID);
+      const capParts = buildCaptionParts({
+        captions, motionCodes, segments, fps,
+        captionStyle, hookStyle, noHook, fontFamily: capFontFamily,
+      });
+      await writeFile(join(hfDir, "caption-layer.html"), buildCaptionSubCompositionHtml({
+        parts: capParts, totalSec,
+        W: videoInfo.width || 1080, H: videoInfo.height || 1920,
+        gsapSrc: `${baseUrl}/motion/hyperframes/lib/gsap.min.js`,
+      }), "utf-8");
+    }
     await writeFile(join(hfDir, "hyperframes.json"), JSON.stringify({
       $schema: "https://hyperframes.heygen.com/schema/hyperframes.json",
       paths: { blocks: ".", components: ".", assets: "." },

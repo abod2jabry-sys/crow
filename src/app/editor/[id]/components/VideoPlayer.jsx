@@ -341,12 +341,15 @@ function VideoPlayer({
               />
             )}
 
-            {/* Live captions — same gating as motions: only on the cut-preview view. */}
+            {/* Live captions — بند ١: مضيف iframe لطبقة الكابشن الموحّدة
+                (/api/project/caption-layer) — نفس HTML الرندر حرفياً. */}
             {!showOriginal && !inCompareMode && !previewVideoUrl && (
               <LiveCaptionsOverlay
                 project={project}
+                projectId={projectId}
                 currentTime={currentTime}
-                fontFamily={fontFamily}
+                isPlaying={isPlaying}
+                fontId={fontId}
                 captionStyle={captionStyle}
                 hookStyle={hookStyle}
                 noHook={noHook}
