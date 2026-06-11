@@ -1,0 +1,254 @@
+<template id="image-headline-zoom-template">
+  <div data-composition-id="image-headline-zoom" data-width="1080" data-height="1920">
+    <div class="bg"></div>
+    <div class="bg-grid"></div>
+
+    <!-- Original video — full-frame at start, then exits LEFT during handoff -->
+    <div class="orig-wrap">
+      <video id="ihz-video" class="clip orig-video" src="assets/source-video.mp4"
+             data-start="0" data-duration="8.0" data-track-index="5" data-volume="0"
+             muted playsinline></video>
+    </div>
+
+    <!-- Image + headline scene -->
+    <div class="ih-scene">
+      <div class="ih-frame">
+        <img class="ih-image" src="assets/product-bottle.jpg" alt="" />
+        <div class="ih-frame-glow"></div>
+      </div>
+
+      <div class="ih-caption">
+        <div class="ih-text">
+          <div class="ih-highlight"></div>
+          <span class="ih-word">الجودة</span>
+          <span class="ih-word">تصنع</span>
+          <span class="ih-word">الفرق</span>
+          <span class="ih-word">الحقيقي</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Shadow overlay (50% opacity) — static, sits above scene but does NOT move with scene transforms -->
+    <img class="ih-overlay" src="assets/shadow-overlay.png" alt="" />
+
+    <!-- Return video — enters from RIGHT during exit handoff -->
+    <div class="return-wrap">
+      <video id="ihz-return" class="clip return-video" src="assets/source-video.mp4"
+             data-start="0" data-duration="8.0" data-track-index="6" data-volume="0"
+             muted playsinline></video>
+    </div>
+
+    <style>
+      [data-composition-id="image-headline-zoom"] {
+        position: relative; width: 100%; height: 100%; overflow: hidden;
+        font-family: "Tajawal", sans-serif;
+        background: #0A0D11;
+        direction: rtl;
+      }
+      [data-composition-id="image-headline-zoom"] .bg {
+        position: absolute; inset: 0;
+        background:
+          radial-gradient(ellipse 60% 40% at 50% 35%, rgba(255,210,63,0.08), transparent 70%),
+          #0A0D11;
+      }
+      [data-composition-id="image-headline-zoom"] .bg-grid {
+        position: absolute; inset: 0;
+        background-image: url("assets/grid-bg.jpg");
+        background-size: cover;
+        background-position: center;
+      }
+
+      /* Original video */
+      [data-composition-id="image-headline-zoom"] .orig-wrap {
+        position: absolute;
+        left: 0; top: 0;
+        width: 1080px; height: 1920px;
+        overflow: hidden;
+        z-index: 4;
+        transform-origin: center center;
+        will-change: transform, opacity;
+      }
+      [data-composition-id="image-headline-zoom"] .orig-video {
+        width: 100%; height: 100%;
+        object-fit: cover;
+        object-position: center 32%;
+        display: block;
+      }
+
+      /* Scene container — gets x/scale tweens */
+      [data-composition-id="image-headline-zoom"] .ih-scene {
+        position: absolute;
+        left: 0; top: 0;
+        width: 1080px; height: 1920px;
+        z-index: 5;
+        opacity: 0;
+        transform-origin: center center;
+        will-change: transform, opacity;
+      }
+
+      /* Rectangular image frame, centered upper area */
+      [data-composition-id="image-headline-zoom"] .ih-frame {
+        position: absolute;
+        left: 50%;
+        top: 280px;
+        transform: translateX(-50%);
+        width: 760px;
+        height: 950px;
+        border-radius: 28px;
+        overflow: hidden;
+        background: #14181E;
+        box-shadow:
+          0 30px 80px rgba(0,0,0,0.55),
+          0 0 0 2px rgba(255,210,63,0.18) inset;
+        will-change: transform, opacity;
+      }
+      [data-composition-id="image-headline-zoom"] .ih-image {
+        width: 100%; height: 100%;
+        object-fit: cover;
+        display: block;
+      }
+      [data-composition-id="image-headline-zoom"] .ih-frame-glow {
+        position: absolute; inset: 0;
+        pointer-events: none;
+        background: radial-gradient(ellipse 80% 60% at 50% 30%,
+          rgba(255,210,63,0.10), transparent 70%);
+      }
+
+      /* Caption below the image */
+      [data-composition-id="image-headline-zoom"] .ih-caption {
+        position: absolute;
+        left: 0; right: 0;
+        top: 1330px;
+        text-align: center;
+      }
+      [data-composition-id="image-headline-zoom"] .ih-text {
+        display: inline-block;
+        position: relative;
+        font-size: 64px;
+        font-weight: 800;
+        color: #F2F4F7;
+        line-height: 1.2;
+        padding: 10px 28px;
+        white-space: nowrap;
+        text-shadow: 0 4px 30px rgba(0,0,0,0.5);
+      }
+      [data-composition-id="image-headline-zoom"] .ih-highlight {
+        position: absolute;
+        left: 0; right: 0;
+        top: 18%;
+        bottom: 14%;
+        background: rgba(255, 210, 63, 0.45);
+        border-radius: 6px;
+        transform-origin: right center;
+        transform: scaleX(0);
+        z-index: 0;
+        box-shadow: 0 0 30px rgba(255,210,63,0.25);
+      }
+      [data-composition-id="image-headline-zoom"] .ih-word {
+        position: relative;
+        z-index: 1;
+        display: inline-block;
+        margin: 0 10px;
+        opacity: 0;
+      }
+
+      /* Static shadow overlay — sits above scene, fixed (no transforms applied) */
+      [data-composition-id="image-headline-zoom"] .ih-overlay {
+        position: absolute;
+        left: 0; top: 0;
+        width: 1080px;
+        height: 1920px;
+        object-fit: cover;
+        opacity: 0;
+        pointer-events: none;
+        z-index: 7;
+      }
+
+      /* Return video */
+      [data-composition-id="image-headline-zoom"] .return-wrap {
+        position: absolute;
+        left: 0; top: 0;
+        width: 1080px; height: 1920px;
+        overflow: hidden;
+        opacity: 0;
+        z-index: 6;
+        transform-origin: center center;
+        will-change: transform, opacity;
+      }
+      [data-composition-id="image-headline-zoom"] .return-video {
+        width: 100%; height: 100%;
+        object-fit: cover;
+        object-position: center 32%;
+        display: block;
+      }
+    </style>
+
+    <script src="https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js"></script>
+    <script>
+      window.__timelines = window.__timelines || {};
+      const tl = gsap.timeline({ paused: true });
+
+      // Initial states
+      gsap.set('[data-composition-id="image-headline-zoom"] .orig-wrap', { scale: 1.0 });
+      gsap.set('[data-composition-id="image-headline-zoom"] .return-wrap', { scale: 1.2 });
+      gsap.set('[data-composition-id="image-headline-zoom"] .ih-frame', { opacity: 0, y: 40, scale: 0.96 });
+
+      // ===== Phase 1b (1.2 → 2.4s): orig push-in zoom =====
+      tl.to('[data-composition-id="image-headline-zoom"] .orig-wrap',
+        { scale: 1.2, duration: 1.2, ease: "expo.out" }, 1.2);
+
+      // ===== Phase 2 (2.0 → 3.0s): orig shifts left =====
+      tl.to('[data-composition-id="image-headline-zoom"] .orig-wrap',
+        { x: -80, duration: 1.0, ease: "power3.in" }, 2.0);
+
+      // ===== Phase 3 (3.0s): CUT — hide orig, reveal scene at x=80, show shadow overlay =====
+      tl.set('[data-composition-id="image-headline-zoom"] .orig-wrap', { opacity: 0 }, 3.0);
+      tl.set('[data-composition-id="image-headline-zoom"] .ih-scene',
+        { opacity: 1, x: 80, scale: 1.0 }, 3.0);
+      tl.set('[data-composition-id="image-headline-zoom"] .ih-overlay',
+        { opacity: 0.35 }, 3.0);
+
+      // ===== Phase 4 (3.0 → 5.0s): scene settles fast→slow =====
+      tl.to('[data-composition-id="image-headline-zoom"] .ih-scene',
+        { x: 0, duration: 2.0, ease: "expo.out" }, 3.0);
+
+      // ===== Image frame eases in shortly after the cut =====
+      tl.to('[data-composition-id="image-headline-zoom"] .ih-frame',
+        { opacity: 1, y: 0, scale: 1.0, duration: 0.7, ease: "expo.out" }, 3.15);
+
+      // ===== Words appear word-by-word over ~0.5s (4 words, stagger 0.1, dur 0.22) =====
+      tl.fromTo('[data-composition-id="image-headline-zoom"] .ih-word',
+        { opacity: 0, y: 24 },
+        { opacity: 1, y: 0, duration: 0.22, ease: "expo.out", stagger: 0.1 }, 3.45);
+
+      // ===== Highlight draws behind text — starts BEFORE last word completes =====
+      // Last word starts at 3.45 + 0.3 = 3.75, completes ~3.97. Highlight begins at 3.78.
+      tl.to('[data-composition-id="image-headline-zoom"] .ih-highlight',
+        { scaleX: 1, duration: 0.75, ease: "power2.out" }, 3.78);
+
+      // ===== Zoom CUT at 4.5s — instant close-up, faster settle (1s) =====
+      tl.set('[data-composition-id="image-headline-zoom"] .ih-scene',
+        { x: 80, scale: 1.4, transformOrigin: "35% 50%" }, 4.5);
+      tl.to('[data-composition-id="image-headline-zoom"] .ih-scene',
+        { x: 0, duration: 1.0, ease: "expo.out" }, 4.5);
+
+      // ===== Phase 7 (5.5 → 6.5s): scene exits LEFT — close-up ends 1.5s earlier than before =====
+      tl.to('[data-composition-id="image-headline-zoom"] .ih-scene',
+        { x: -80, duration: 1.0, ease: "power3.in" }, 5.5);
+
+      // ===== Phase 8 (6.5s): CUT — hide scene + overlay, return-wrap pre-zoomed =====
+      tl.set('[data-composition-id="image-headline-zoom"] .ih-scene', { opacity: 0 }, 6.5);
+      tl.set('[data-composition-id="image-headline-zoom"] .ih-overlay', { opacity: 0 }, 6.5);
+      tl.set('[data-composition-id="image-headline-zoom"] .return-wrap',
+        { opacity: 1, x: 80 }, 6.5);
+
+      // ===== Phase 9 (6.5 → 8.0s): return settles, pull-back zoom =====
+      tl.to('[data-composition-id="image-headline-zoom"] .return-wrap',
+        { x: 0, duration: 1.5, ease: "expo.out" }, 6.5);
+      tl.to('[data-composition-id="image-headline-zoom"] .return-wrap',
+        { scale: 1.0, duration: 1.0, ease: "expo.out" }, 7.0);
+
+      window.__timelines["image-headline-zoom"] = tl;
+    </script>
+  </div>
+</template>

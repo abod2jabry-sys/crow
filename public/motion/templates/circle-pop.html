@@ -1,0 +1,133 @@
+<template id="circle-pop-template">
+  <div data-composition-id="circle-pop" data-width="1080" data-height="1920">
+    <!--
+      Circle Pop — for KEY PRODUCT / PIVOTAL FEATURE moments
+      Choreography:
+        Phase 1 (0→0.7):   tiny circle pops from bottom up to center (expo.out)
+        Phase 2 (0.7→1.5): circle expands to full frame (expo.inOut) + shadow fades in
+        Phase 3 (1.5→2.2): product image drops from top + headline rises below
+        HOLD (2.2→3.0)
+        EXIT (3.0→4.5):    reverse — headline + image out, shadow fades, circle shrinks
+                            back to bottom dot.
+      CUSTOMIZATION (via motion_builder.py):
+        - image           — product image src (placeholder bg-05.jpg)
+        - headline_words  — array; emphasized word can have tatweel manually (e.g. مميـــــز)
+        - highlight_idx   — which word is yellow (.hl-emphasis)
+        - bg              — optional bg-XX.jpg for the circle/full-frame background
+    -->
+    <style>
+      [data-composition-id="circle-pop"] { position: absolute; inset: 0; width: 1080px; height: 1920px; background: transparent; font-family: 'IBM Plex Sans Arabic', sans-serif; }
+
+      [data-composition-id="circle-pop"] #cp-circle {
+        position: absolute;
+        width: 110px; height: 110px;
+        left: 540px; top: 1750px;
+        margin-left: -55px; margin-top: -55px;
+        border-radius: 50%;
+        overflow: hidden;
+        background-image: url("./assets/backgrounds/bg-05.jpg");
+        background-size: cover; background-position: center;
+        opacity: 0;
+        z-index: 1;
+        box-shadow: 0 20px 60px rgba(255,210,63,0.25);
+        will-change: width, height, top, left, margin, border-radius;
+      }
+
+      /* Shadow PNG — TOP layer (above image+text per user spec) at 50% opacity */
+      [data-composition-id="circle-pop"] #cp-vignette {
+        position: absolute; inset: 0; width: 1080px; height: 1920px;
+        background-image: url("./assets/shadow.png");
+        background-size: cover; background-position: center;
+        pointer-events: none;
+        z-index: 10; opacity: 0;
+      }
+
+      [data-composition-id="circle-pop"] #cp-image-wrap {
+        position: absolute; left: 90px; top: 360px;
+        width: 900px; height: 700px;
+        border-radius: 32px; overflow: hidden;
+        background: #fff;
+        box-shadow: 0 20px 60px rgba(0,0,0,0.55);
+        z-index: 2; opacity: 0;
+      }
+      [data-composition-id="circle-pop"] #cp-image { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+      [data-composition-id="circle-pop"] #cp-headline {
+        position: absolute; left: 0; top: 1120px; width: 1080px;
+        text-align: center; color: #fff;
+        font-size: 110px; font-weight: 900; direction: rtl;
+        text-shadow: 0 8px 30px rgba(0,0,0,0.7);
+        z-index: 3; opacity: 0;
+        padding: 0 60px;
+      }
+      [data-composition-id="circle-pop"] #cp-headline .hl-emphasis { color: #FFD23F; }
+    </style>
+
+    <div id="cp-circle"   class="clip" data-start="0" data-duration="4.5" data-track-index="20"></div>
+    <div id="cp-vignette" class="clip" data-start="0" data-duration="4.5" data-track-index="21"></div>
+
+    <div id="cp-image-wrap" class="clip" data-start="0" data-duration="4.5" data-track-index="22">
+      <img id="cp-image" src="./assets/backgrounds/bg-05.jpg" alt="" />
+    </div>
+
+    <div id="cp-headline" class="clip" data-start="0" data-duration="4.5" data-track-index="23">
+      منتج <span class="hl-emphasis">مميـــــــز</span> جداً
+    </div>
+
+    <script>
+      window.__timelines = window.__timelines || {};
+      (function() {
+        const tl = gsap.timeline({ paused: true });
+
+        // PHASE 1 (0→0.7s): tiny circle pops up from bottom to center, expo.out
+        tl.fromTo('[data-composition-id="circle-pop"] #cp-circle',
+          { opacity: 0, top: 1750 },
+          { opacity: 1, top: 960, duration: 0.7, ease: 'expo.out' }, 0);
+
+        // PHASE 2 (0.7→1.5s): circle expands to full frame
+        tl.to('[data-composition-id="circle-pop"] #cp-circle', {
+          width: 1080, height: 1920,
+          marginLeft: -540, marginTop: -960,
+          top: 960, left: 540,
+          borderRadius: 0,
+          duration: 0.8, ease: 'expo.inOut'
+        }, 0.7);
+
+        // Shadow vignette 50% fades in as circle finishes expanding
+        tl.fromTo('[data-composition-id="circle-pop"] #cp-vignette',
+          { opacity: 0 }, { opacity: 0.5, duration: 0.4, ease: 'power2.out' }, 1.1);
+
+        // PHASE 3 (1.5→2.2s): product image drops from top + headline rises below
+        tl.fromTo('[data-composition-id="circle-pop"] #cp-image-wrap',
+          { opacity: 0, y: -800 },
+          { opacity: 1, y: 0, duration: 0.7, ease: 'expo.out' }, 1.5);
+
+        tl.fromTo('[data-composition-id="circle-pop"] #cp-headline',
+          { opacity: 0, y: 60 },
+          { opacity: 1, y: 0, duration: 0.6, ease: 'expo.out' }, 1.8);
+
+        // EXIT (3.0→4.5s): reverse of entry
+        tl.to('[data-composition-id="circle-pop"] #cp-headline',
+          { opacity: 0, y: 40, duration: 0.4, ease: 'power2.in' }, 3.0);
+        tl.to('[data-composition-id="circle-pop"] #cp-image-wrap',
+          { opacity: 0, y: -300, duration: 0.5, ease: 'power2.in' }, 3.1);
+        tl.to('[data-composition-id="circle-pop"] #cp-vignette',
+          { opacity: 0, duration: 0.4, ease: 'power2.in' }, 3.1);
+
+        tl.to('[data-composition-id="circle-pop"] #cp-circle', {
+          width: 110, height: 110,
+          marginLeft: -55, marginTop: -55,
+          borderRadius: '50%',
+          duration: 0.5, ease: 'expo.inOut'
+        }, 3.4);
+
+        tl.to('[data-composition-id="circle-pop"] #cp-circle', {
+          top: 1750, opacity: 0,
+          duration: 0.6, ease: 'expo.in'
+        }, 3.9);
+
+        window.__timelines["circle-pop"] = tl;
+      })();
+    </script>
+  </div>
+</template>

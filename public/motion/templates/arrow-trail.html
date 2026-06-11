@@ -1,0 +1,305 @@
+<template id="arrow-trail-template">
+  <div data-composition-id="arrow-trail" data-width="1080" data-height="1920">
+    <div class="bg"></div>
+    <div class="bg-grid"></div>
+
+    <!-- Original video (with pre-zoom + slide-left during handoff) -->
+    <div class="orig-wrap">
+      <video id="at-video" class="clip orig-video" src="assets/source-video.mp4"
+             data-start="0" data-duration="9.5" data-track-index="5" data-volume="0"
+             muted playsinline></video>
+    </div>
+
+    <!-- Brush — appears AFTER orig in DOM so it stacks on top of the original video.
+         Path entry point is closer to the frame so the visible portion draws quickly. -->
+    <svg class="brush-bg-early" viewBox="-400 -300 2000 2400" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">
+      <path class="brush-early"
+            d="M -400 -300 Q 800 700, 1500 2100"
+            stroke="rgba(58, 58, 58, 0.42)" stroke-width="220"
+            fill="none" stroke-linecap="butt"/>
+    </svg>
+
+    <!-- Arrow-trail scene — viewport for the moving camera -->
+    <div class="at-scene">
+      <div class="at-camera">
+
+        <!-- Square image (initial center of frame). Random product image from local assets. -->
+        <div class="at-image">
+          <img src="assets/product-bottle.jpg" alt="" crossorigin="anonymous"/>
+        </div>
+
+        <!-- Zigzag arrow — no arrowhead, just a clean curved line -->
+        <svg class="at-arrow-svg" viewBox="0 0 1080 720" preserveAspectRatio="xMidYMin meet" xmlns="http://www.w3.org/2000/svg">
+          <path class="at-arrow"
+                d="M 540 20 C 280 200, 800 400, 540 680"
+                stroke="#FFD23F" stroke-width="14" fill="none"
+                stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+
+        <!-- 3 branches split DOWN from arrow tip, landing side-by-side -->
+        <svg class="at-branches-svg" viewBox="0 0 1080 400" preserveAspectRatio="xMidYMin meet" xmlns="http://www.w3.org/2000/svg">
+          <line class="at-branch at-br-1" x1="540" y1="0" x2="240" y2="220" stroke="#FFD23F" stroke-width="8" stroke-linecap="round"/>
+          <line class="at-branch at-br-2" x1="540" y1="0" x2="540" y2="220" stroke="#FFD23F" stroke-width="8" stroke-linecap="round"/>
+          <line class="at-branch at-br-3" x1="540" y1="0" x2="840" y2="220" stroke="#FFD23F" stroke-width="8" stroke-linecap="round"/>
+          <!-- Dots at the ends of each branch -->
+          <circle class="at-dot at-dot-1" cx="240" cy="220" r="14" fill="#FFD23F"/>
+          <circle class="at-dot at-dot-2" cx="540" cy="220" r="14" fill="#FFD23F"/>
+          <circle class="at-dot at-dot-3" cx="840" cy="220" r="14" fill="#FFD23F"/>
+        </svg>
+
+        <!-- 3 point labels arranged HORIZONTALLY below each branch dot -->
+        <div class="at-pt at-pt-1">السرعة</div>
+        <div class="at-pt at-pt-2">الجودة</div>
+        <div class="at-pt at-pt-3">الثقة</div>
+      </div>
+    </div>
+
+    <!-- Return video (with pull-back zoom after settle) -->
+    <div class="return-wrap">
+      <video id="at-return" class="clip return-video" src="assets/source-video.mp4"
+             data-start="0" data-duration="9.5" data-track-index="6" data-volume="0"
+             muted playsinline></video>
+    </div>
+
+
+    <style>
+      [data-composition-id="arrow-trail"] {
+        position: relative; width: 100%; height: 100%; overflow: hidden;
+        font-family: "Tajawal", sans-serif;
+        background: #0A0D11;
+        direction: rtl;
+      }
+      [data-composition-id="arrow-trail"] .bg {
+        position: absolute; inset: 0;
+        background:
+          radial-gradient(ellipse 60% 40% at 50% 40%, rgba(255,210,63,0.08), transparent 70%),
+          #0A0D11;
+      }
+      [data-composition-id="arrow-trail"] .bg-grid {
+        position: absolute; inset: 0;
+        background-image: url("assets/grid-bg.jpg");
+        background-size: cover;
+        background-position: center;
+      }
+
+      /* Original video */
+      [data-composition-id="arrow-trail"] .orig-wrap {
+        position: absolute;
+        left: 0; top: 0;
+        width: 1080px; height: 1920px;
+        overflow: hidden;
+        z-index: 4;
+        transform-origin: center center;
+        will-change: transform, opacity;
+      }
+      [data-composition-id="arrow-trail"] .orig-video {
+        width: 100%; height: 100%;
+        object-fit: cover;
+        object-position: center 32%;
+        display: block;
+      }
+
+      /* Scene wrapper — viewport for the moving camera */
+      [data-composition-id="arrow-trail"] .at-scene {
+        position: absolute;
+        left: 0; top: 0;
+        width: 1080px; height: 1920px;
+        z-index: 5;
+        opacity: 0;
+        overflow: hidden;
+        will-change: transform, opacity;
+      }
+      [data-composition-id="arrow-trail"] .at-camera {
+        position: absolute;
+        left: 0; top: 0;
+        width: 1080px;
+        height: 2400px;
+        will-change: transform;
+      }
+      /* Brush is inside camera — moves with elements; extended WIDE so no truncation */
+      [data-composition-id="arrow-trail"] .brush-bg-early {
+        position: absolute;
+        left: -400px; top: -300px;
+        width: 2000px; height: 2400px;
+        pointer-events: none;
+        overflow: visible;
+        z-index: 4;
+      }
+      [data-composition-id="arrow-trail"] .brush-early { opacity: 0; }
+
+      /* Square image — bigger, will be centered in frame initially */
+      [data-composition-id="arrow-trail"] .at-image {
+        position: absolute;
+        left: 50%;
+        top: 40px;
+        margin-left: -400px;
+        width: 800px; height: 800px;
+        border-radius: 28px;
+        background: #0e131a;
+        border: 4px solid rgba(255,210,63,0.7);
+        box-shadow: 0 30px 70px rgba(0,0,0,0.55);
+        overflow: hidden;
+        z-index: 2;
+      }
+      [data-composition-id="arrow-trail"] .at-image img {
+        width: 100%; height: 100%;
+        object-fit: cover;
+        display: block;
+      }
+
+      /* Arrow sits BELOW the image bottom edge */
+      [data-composition-id="arrow-trail"] .at-arrow-svg {
+        position: absolute;
+        left: 0; top: 900px;
+        width: 1080px; height: 720px;
+        overflow: visible;
+        filter: drop-shadow(0 0 14px rgba(255,210,63,0.45));
+        z-index: 2;
+      }
+
+      /* Branches sit FLUSH with the arrow's end — no gap */
+      [data-composition-id="arrow-trail"] .at-branches-svg {
+        position: absolute;
+        left: 0; top: 1580px;
+        width: 1080px; height: 400px;
+        overflow: visible;
+        filter: drop-shadow(0 0 12px rgba(255,210,63,0.4));
+        z-index: 2;
+      }
+
+      /* Point labels positioned BELOW each branch dot, arranged horizontally, BIGGER */
+      [data-composition-id="arrow-trail"] .at-pt {
+        position: absolute;
+        top: 1840px;
+        font-size: 76px; font-weight: 800;
+        color: #F2F4F7;
+        text-shadow: 0 4px 24px rgba(0,0,0,0.6);
+        opacity: 0;
+        text-align: center;
+        white-space: nowrap;
+        width: 320px;
+        z-index: 3;
+      }
+      [data-composition-id="arrow-trail"] .at-pt-1 { left: 80px; }
+      [data-composition-id="arrow-trail"] .at-pt-2 { left: 380px; }
+      [data-composition-id="arrow-trail"] .at-pt-3 { left: 680px; }
+
+      /* Return video */
+      [data-composition-id="arrow-trail"] .return-wrap {
+        position: absolute;
+        left: 0; top: 0;
+        width: 1080px; height: 1920px;
+        overflow: hidden;
+        opacity: 0;
+        z-index: 6;
+        transform-origin: center center;
+        will-change: transform, opacity;
+      }
+      [data-composition-id="arrow-trail"] .return-video {
+        width: 100%; height: 100%;
+        object-fit: cover;
+        object-position: center 32%;
+        display: block;
+      }
+    </style>
+
+    <script src="https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js"></script>
+    <script>
+      window.__timelines = window.__timelines || {};
+      const tl = gsap.timeline({ paused: true });
+
+      // Initial states
+      gsap.set('[data-composition-id="arrow-trail"] .orig-wrap', { scale: 1.0 });
+      gsap.set('[data-composition-id="arrow-trail"] .return-wrap', { scale: 1.2 });
+
+      // Camera initial offset — image (top: 40px, center at 440px in camera) sits at
+      // frame center (y=960). So translate camera down by (960 - 440) = 520px.
+      gsap.set('[data-composition-id="arrow-trail"] .at-camera', { y: 520 });
+
+      // Brush draws in once — starts EARLY (during orig phase) on top of orig video
+      const _brushes = document.querySelectorAll('[data-composition-id="arrow-trail"] .brush-early');
+      _brushes.forEach(p => {
+        const len = p.getTotalLength();
+        p.style.strokeDasharray = len;
+        p.style.strokeDashoffset = len;
+      });
+      // Starts 1s earlier — at 2.4s (during orig phase, on top of orig video)
+      tl.set('[data-composition-id="arrow-trail"] .brush-early', { opacity: 1 }, 2.4);
+      tl.to('[data-composition-id="arrow-trail"] .brush-early',
+        { strokeDashoffset: 0, duration: 4.5, ease: "power2.inOut" }, 2.4);
+
+      // Arrow path stroke-dash setup
+      const arrow = document.querySelector('[data-composition-id="arrow-trail"] .at-arrow');
+      const arrLen = arrow.getTotalLength();
+      arrow.style.strokeDasharray = arrLen;
+      arrow.style.strokeDashoffset = arrLen;
+
+      // Branch lines stroke-dash setup
+      const branches = document.querySelectorAll('[data-composition-id="arrow-trail"] .at-branch');
+      branches.forEach(b => {
+        const len = b.getTotalLength();
+        b.style.strokeDasharray = len;
+        b.style.strokeDashoffset = len;
+      });
+      gsap.set('[data-composition-id="arrow-trail"] .at-dot', { scale: 0, transformOrigin: "center center" });
+
+      // ============= Phase 1 (0 → 1.2s): orig at natural scale =============
+
+      // ============= Phase 1b (1.2 → 2.4s): camera push-in zoom =============
+      tl.to('[data-composition-id="arrow-trail"] .orig-wrap',
+        { scale: 1.2, duration: 1.2, ease: "expo.out" }, 1.2);
+
+      // ============= Phase 2 (2.0 → 3.0s): orig shifts LEFT slightly =============
+      tl.to('[data-composition-id="arrow-trail"] .orig-wrap',
+        { x: -80, duration: 1.0, ease: "power3.in" }, 2.0);
+
+      // ============= Phase 3 (3.0s): INSTANT CUT — show scene =============
+      tl.set('[data-composition-id="arrow-trail"] .orig-wrap', { opacity: 0 }, 3.0);
+      tl.set('[data-composition-id="arrow-trail"] .at-scene',
+        { opacity: 1, x: 80 }, 3.0);
+
+      // ============= Phase 4 (3.0 → 5.0s): scene settles to x=0 =============
+      tl.to('[data-composition-id="arrow-trail"] .at-scene',
+        { x: 0, duration: 2.0, ease: "expo.out" }, 3.0);
+
+      // ============= Phase 5 (3.0 → 4.5s): image stays alone for 1.5s — speaker introduces product =============
+      // (Image already visible from scene cut at 3.0s; no animation here — it just sits.)
+
+      // ============= Phase 5b (4.5 → 5.5s): arrow draws down + camera follows (faster, 1s) =============
+      tl.to('[data-composition-id="arrow-trail"] .at-arrow',
+        { strokeDashoffset: 0, duration: 1.0, ease: "power2.inOut" }, 4.5);
+
+      // Camera scrolls UP — bring labels into the lower half of the frame
+      tl.to('[data-composition-id="arrow-trail"] .at-camera',
+        { y: -560, duration: 1.0, ease: "power2.inOut" }, 4.5);
+
+      // ============= Phase 6 (5.5 → 6.0s): ALL branches + dots + labels appear TOGETHER (no stagger) =============
+      // Supports dynamic 1-4 branches/dots/labels — animate them all simultaneously.
+      tl.to('[data-composition-id="arrow-trail"] .at-branch',
+        { strokeDashoffset: 0, duration: 0.5, ease: "expo.out" }, 5.5);
+      tl.to('[data-composition-id="arrow-trail"] .at-dot',
+        { scale: 1, duration: 0.35, ease: "back.out(2)" }, 5.6);
+      tl.fromTo('[data-composition-id="arrow-trail"] .at-pt',
+        { opacity: 0, y: -20 },
+        { opacity: 1, y: 0, duration: 0.5, ease: "expo.out" }, 5.7);
+      // Labels stay visible 6.2 → 7.0s (0.8s of reading time)
+
+      // ============= Phase 7 (7.0 → 8.0s): EXIT handoff — scene shifts LEFT (motion ends 8.0s, 5s total) =============
+      tl.to('[data-composition-id="arrow-trail"] .at-scene',
+        { x: -80, duration: 1.0, ease: "power3.in" }, 7.0);
+
+      // ============= Phase 8 (8.0s): INSTANT CUT — return video appears =============
+      tl.set('[data-composition-id="arrow-trail"] .at-scene', { opacity: 0 }, 8.0);
+      tl.set('[data-composition-id="arrow-trail"] .return-wrap',
+        { opacity: 1, x: 80 }, 8.0);
+
+      // ============= Phase 9 (8.0 → 9.5s): return video settles + pull-back zoom =============
+      tl.to('[data-composition-id="arrow-trail"] .return-wrap',
+        { x: 0, duration: 1.5, ease: "expo.out" }, 8.0);
+      tl.to('[data-composition-id="arrow-trail"] .return-wrap',
+        { scale: 1.0, duration: 1.0, ease: "expo.out" }, 8.5);
+
+      window.__timelines["arrow-trail"] = tl;
+    </script>
+  </div>
+</template>

@@ -1,0 +1,334 @@
+<template id="icon-callout-template">
+  <div data-composition-id="icon-callout" data-width="1080" data-height="1920">
+    <div class="bg"></div>
+    <div class="bg-grid"></div>
+
+    <!-- Original video — full-frame at start, then exits LEFT during handoff -->
+    <div class="orig-wrap">
+      <video id="ic-video" class="clip orig-video" src="assets/source-video.mp4"
+             data-start="0" data-duration="7.5" data-track-index="5" data-volume="0"
+             muted playsinline></video>
+    </div>
+
+    <!-- Solid sharp brush stroke, darker (close to bg), 10% transparent -->
+    <svg class="brush-bg" viewBox="0 0 1080 1920" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">
+      <path class="brush brush-1"
+            d="M 150 -350 C 220 250, 480 850, 800 1400 S 1200 1950, 1400 2200"
+            stroke="rgba(58, 58, 58, 0.75)" stroke-width="150"
+            fill="none" stroke-linecap="butt"/>
+    </svg>
+
+    <!-- Icon scene — appears with a small slide-in (not full off-screen). -->
+    <div class="ic-scene">
+      <!-- 2 corner icons (DIFFERENT shapes, blurred, half inside / half outside frame) -->
+      <div class="ic-corner ic-corner-tr">⚙️</div>
+      <div class="ic-corner ic-corner-bl">📊</div>
+
+      <!-- Center main icon — Iconify `line-md` animated SVG (built-in SMIL animation) -->
+      <!-- To change: replace the icon name in URL. Browse 600+ animated icons at:
+           https://icon-sets.iconify.design/line-md/
+           Common semantic mapping:
+             ⚡ سرعة:    line-md:speedometer-loop
+             💡 إلهام:   line-md:lightbulb-twotone
+             ✓ نجاح:    line-md:check-all
+             📋 قائمة:  line-md:check-list-3
+             ⏳ وقت:    line-md:loading-loop
+             ⬇ تحميل:   line-md:downloading-loop
+             📈 نمو:    line-md:chart-line
+             🎯 هدف:    line-md:compass-loop
+           Color: append `?color=%23FFD23F` (#FFD23F gold) -->
+      <div class="ic-main">
+        <img class="ic-symbol ic-icon"
+             src="https://api.iconify.design/line-md:speedometer-loop.svg?color=%23FFD23F&width=360" />
+      </div>
+
+      <!-- Caption: words rise bottom→top, all within 1s. Underline highlight draws beneath. -->
+      <div class="ic-caption">
+        <span class="ic-word">السر</span>
+        <span class="ic-word">في</span>
+        <span class="ic-word ic-word-hl">السرعة</span>
+        <span class="ic-word">والتنفيذ</span>
+        <span class="ic-word">المباشر</span>
+        <div class="ic-underline"></div>
+      </div>
+    </div>
+
+    <!-- Return video — enters from RIGHT during exit handoff -->
+    <div class="return-wrap">
+      <video id="ic-return" class="clip return-video" src="assets/source-video.mp4"
+             data-start="0" data-duration="7.5" data-track-index="6" data-volume="0"
+             muted playsinline></video>
+    </div>
+
+    <!-- Static shadow overlay (50% opacity) — fixed in frame, visible only during scene -->
+    <img class="ic-overlay" src="assets/shadow-overlay.png" alt="" />
+
+    <style>
+      [data-composition-id="icon-callout"] {
+        position: relative; width: 100%; height: 100%; overflow: hidden;
+        font-family: "Tajawal", sans-serif;
+        background: #0A0D11;
+        direction: rtl;
+      }
+      [data-composition-id="icon-callout"] .bg {
+        position: absolute; inset: 0;
+        background:
+          radial-gradient(ellipse 60% 40% at 50% 40%, rgba(255,210,63,0.08), transparent 70%),
+          #0A0D11;
+      }
+      [data-composition-id="icon-callout"] .bg-grid {
+        position: absolute; inset: 0;
+        background-image: url("assets/grid-bg.jpg");
+        background-size: cover;
+        background-position: center;
+      }
+
+      /* Original video — starts at natural scale, zooms in just before the slide */
+      [data-composition-id="icon-callout"] .orig-wrap {
+        position: absolute;
+        left: 0; top: 0;
+        width: 1080px; height: 1920px;
+        overflow: hidden;
+        z-index: 4;
+        transform-origin: center center;
+        will-change: transform, opacity;
+      }
+      [data-composition-id="icon-callout"] .orig-video {
+        width: 100%; height: 100%;
+        object-fit: cover;
+        object-position: center 32%;
+        display: block;
+      }
+
+      /* Icon scene — transparent! Only icons move; the background stays still. */
+      [data-composition-id="icon-callout"] .ic-scene {
+        position: absolute;
+        left: 0; top: 0;
+        width: 1080px; height: 1920px;
+        z-index: 5;
+        opacity: 0;
+        will-change: transform, opacity;
+      }
+
+      /* Corner icons — DIFFERENT shapes, BIG, half inside / half outside frame */
+      [data-composition-id="icon-callout"] .ic-corner {
+        position: absolute;
+        font-size: 540px;
+        line-height: 1;
+        opacity: 0.55;
+        filter: blur(8px);
+        pointer-events: none;
+      }
+      [data-composition-id="icon-callout"] .ic-corner-tr {
+        top: -200px;
+        right: -240px;
+        transform: rotate(-12deg);
+      }
+      [data-composition-id="icon-callout"] .ic-corner-bl {
+        bottom: -220px;
+        left: -260px;
+        transform: rotate(14deg);
+      }
+
+      /* Center main icon */
+      [data-composition-id="icon-callout"] .ic-main {
+        position: absolute;
+        left: 50%; top: 44%;
+        transform: translate(-50%, -50%);
+        width: 480px; height: 480px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      /* Background brush stroke — static, draws in once */
+      [data-composition-id="icon-callout"] .brush-bg {
+        position: absolute; inset: 0;
+        width: 100%; height: 100%;
+        z-index: 3;
+        pointer-events: none;
+        overflow: visible;
+      }
+      [data-composition-id="icon-callout"] .brush { opacity: 0; }
+
+      [data-composition-id="icon-callout"] .ic-symbol {
+        position: relative;
+        font-size: 360px;  /* kept for emoji fallback */
+        line-height: 1;
+        z-index: 2;
+        filter: drop-shadow(0 6px 20px rgba(0,0,0,0.45));
+      }
+      [data-composition-id="icon-callout"] .ic-icon {
+        width: 360px; height: 360px;
+        object-fit: contain;
+        display: block;
+      }
+      /* Lottie container — must have explicit size or lottie-web renders at the JSON's
+         native w/h (often too small). 360×360 matches the icon scale. */
+      [data-composition-id="icon-callout"] .ic-lottie {
+        width: 360px; height: 360px;
+        display: block;
+      }
+      [data-composition-id="icon-callout"] .ic-lottie svg {
+        width: 100% !important;
+        height: 100% !important;
+      }
+
+      /* Caption — words appear sequentially */
+      [data-composition-id="icon-callout"] .ic-caption {
+        position: absolute;
+        left: 80px; right: 80px;
+        top: 58%;
+        text-align: center;
+        font-size: 84px;
+        font-weight: 800;
+        color: #F2F4F7;
+        line-height: 1.25;
+        text-shadow: 0 4px 30px rgba(0,0,0,0.5);
+      }
+      [data-composition-id="icon-callout"] .ic-word {
+        display: inline-block;
+        margin: 0 10px 6px;
+        opacity: 0;
+      }
+      [data-composition-id="icon-callout"] .ic-word-hl {
+        color: #FFD23F;
+        text-shadow:
+          0 0 24px rgba(255,210,63,0.6),
+          0 0 60px rgba(255,210,63,0.3);
+      }
+      [data-composition-id="icon-callout"] .ic-underline {
+        position: absolute;
+        left: 0; right: 0;
+        bottom: -28px;
+        height: 8px;
+        margin: 0 auto;
+        width: 88%;
+        background: linear-gradient(90deg, rgba(255,210,63,0) 0%, #FFD23F 12%, #FFD23F 88%, rgba(255,210,63,0) 100%);
+        border-radius: 4px;
+        opacity: 0;
+        transform: scaleX(0);
+        transform-origin: right center;
+        box-shadow: 0 0 24px rgba(255,210,63,0.55);
+      }
+
+      /* Static shadow overlay — fixed, no transforms */
+      [data-composition-id="icon-callout"] .ic-overlay {
+        position: absolute;
+        left: 0; top: 0;
+        width: 1080px; height: 1920px;
+        object-fit: cover;
+        opacity: 0;
+        pointer-events: none;
+        z-index: 7;
+      }
+
+      /* Return video — enters from RIGHT during exit */
+      [data-composition-id="icon-callout"] .return-wrap {
+        position: absolute;
+        left: 0; top: 0;
+        width: 1080px; height: 1920px;
+        overflow: hidden;
+        opacity: 0;
+        z-index: 6;
+        transform-origin: center center;
+        will-change: transform, opacity;
+      }
+      [data-composition-id="icon-callout"] .return-video {
+        width: 100%; height: 100%;
+        object-fit: cover;
+        object-position: center 32%;
+        display: block;
+      }
+    </style>
+
+    <script src="https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js"></script>
+    <script>
+      window.__timelines = window.__timelines || {};
+      const tl = gsap.timeline({ paused: true });
+
+      // ===== Icon entrance (Iconify `line-md` SVG has built-in SMIL animation) =====
+      // GSAP just adds a pop-in scale; the icon shape itself animates via SMIL.
+      gsap.set('[data-composition-id="icon-callout"] .ic-icon',
+        { scale: 0, transformOrigin: "center center" });
+      tl.to('[data-composition-id="icon-callout"] .ic-icon',
+        { scale: 1, duration: 0.6, ease: "back.out(2)" }, 3.1);
+
+      // Initial states
+      gsap.set('[data-composition-id="icon-callout"] .orig-wrap', { scale: 1.0 });
+      gsap.set('[data-composition-id="icon-callout"] .return-wrap', { scale: 1.2 });
+
+      // Setup brush stroke-dash for draw-in animation
+      const _brushes = document.querySelectorAll('[data-composition-id="icon-callout"] .brush');
+      _brushes.forEach(p => {
+        const len = p.getTotalLength();
+        p.style.strokeDasharray = len;
+        p.style.strokeDashoffset = len;
+      });
+      // Brush draws in fast → slow as the icon scene arrives
+      tl.set('[data-composition-id="icon-callout"] .brush-1', { opacity: 1 }, 3.0);
+      tl.to('[data-composition-id="icon-callout"] .brush-1',
+        { strokeDashoffset: 0, duration: 1.8, ease: "expo.out" }, 3.0);
+
+      // ============= Phase 1 (0 → 1.5s): original video at natural scale =============
+
+      // ============= Phase 1b (1.2 → 2.4s): camera PUSHES IN slowly with a soft landing =============
+      // Long expo.out: starts pushing in, then the tail settles smoothly into the translate.
+      tl.to('[data-composition-id="icon-callout"] .orig-wrap',
+        { scale: 1.2, duration: 1.2, ease: "expo.out" }, 1.2);
+
+      // ============= Phase 2 (2.0 → 3.0s): orig shifts LEFT slightly (zoom stays 1.2) =============
+      tl.to('[data-composition-id="icon-callout"] .orig-wrap',
+        { x: -80, duration: 1.0, ease: "power3.in" }, 2.0);
+
+      // ============= Phase 3 (3.0s): INSTANT CUT — hide orig, reveal disc + icon scene =============
+      // Disc is STATIC (doesn't translate with the scene). Only icons inside ic-scene slide.
+      tl.set('[data-composition-id="icon-callout"] .orig-wrap', { opacity: 0 }, 3.0);
+      tl.set('[data-composition-id="icon-callout"] .ic-scene',
+        { opacity: 1, x: 80 }, 3.0);
+      tl.set('[data-composition-id="icon-callout"] .ic-overlay', { opacity: 0.5 }, 3.0);
+
+      // ============= Phase 4 (3.0 → 5.0s): icon scene settles to x=0, fast→slow =============
+      tl.to('[data-composition-id="icon-callout"] .ic-scene',
+        { x: 0, duration: 2.0, ease: "expo.out" }, 3.0);
+
+      // ============= Phase 4 (3.0 → 4.0s): caption words rise bottom→top, all within 1s =============
+      // 5 words × 0.15s stagger × 0.3s each = ~1s total. Starts at the cut moment.
+      tl.fromTo('[data-composition-id="icon-callout"] .ic-word',
+        { opacity: 0, y: 40 },
+        { opacity: 1, y: 0, duration: 0.3, ease: "expo.out", stagger: 0.15 }, 3.0);
+
+      // Underline highlight draws across (right→left for RTL) in sync with words
+      tl.fromTo('[data-composition-id="icon-callout"] .ic-underline',
+        { scaleX: 0, opacity: 0 },
+        { scaleX: 1, opacity: 1, duration: 1.0, ease: "expo.out" }, 3.0);
+
+      // Subtle pulse on the highlighted word
+      tl.fromTo('[data-composition-id="icon-callout"] .ic-word-hl',
+        { scale: 1 },
+        { scale: 1.12, duration: 0.3, ease: "expo.out", yoyo: true, repeat: 1 }, 4.1);
+
+      // ============= Phase 5 (5.0 → 6.0s): EXIT handoff (shortened — 2s less hold time) =============
+      tl.to('[data-composition-id="icon-callout"] .ic-scene',
+        { x: -80, duration: 1.0, ease: "power3.in" }, 5.0);
+
+      // ============= Phase 6 (6.0s): INSTANT CUT — hide icons + disc, show return video =============
+      tl.set('[data-composition-id="icon-callout"] .ic-scene', { opacity: 0 }, 6.0);
+      // ⚠️ FIX (2026-05-20): smooth fade for shadow overlay until motion end (data_duration≈6.1s)
+      // Previous instant tl.set caused shadow to vanish 0.1s before motion fully ends,
+      // creating a visible "shadow gap" — replaced with tl.to(duration 0.1).
+      tl.to('[data-composition-id="icon-callout"] .ic-overlay', { opacity: 0, duration: 0.1, ease: 'none' }, 6.0);
+      tl.set('[data-composition-id="icon-callout"] .return-wrap',
+        { opacity: 1, x: 80 }, 6.0);
+
+      // ============= Phase 7 (6.0 → 7.5s): return video settles to x=0, fast→slow =============
+      tl.to('[data-composition-id="icon-callout"] .return-wrap',
+        { x: 0, duration: 1.5, ease: "expo.out" }, 6.0);
+
+      // ============= Phase 8 (6.5 → 7.5s): camera PULLS BACK — return zooms to natural 1.0 =============
+      tl.to('[data-composition-id="icon-callout"] .return-wrap',
+        { scale: 1.0, duration: 1.0, ease: "expo.out" }, 6.5);
+
+      window.__timelines["icon-callout"] = tl;
+    </script>
+  </div>
+</template>

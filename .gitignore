@@ -1,0 +1,9 @@
+node_modules/
+.next/
+projects/
+*.mp4
+*.mov
+.env*
+.DS_Store
+renders/
+tmp/

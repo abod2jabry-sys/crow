@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=1080,initial-scale=1" />
+<title>Counter Motion — HyperFrames</title>
+<!-- System Arabic fallback. The composition runs inside the editor preview
+     where Google Fonts may be blocked; the parent React app loads the
+     proper webfonts but they don't cross the iframe boundary. -->
+
+<script src="../lib/gsap.min.js"></script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%;
+    background: #000; overflow: hidden;
+    font-family: 'IBM Plex Sans Arabic', 'Cairo', Arial, sans-serif;
+  }
+  /* Stage is a fixed 1080×1920 portrait. The wrapper scales it to fit
+     whatever iframe size the editor gives us. */
+  #fit {
+    position: absolute; inset: 0;
+    display: flex; align-items: center; justify-content: center;
+    overflow: hidden;
+  }
+  #stage {
+    position: relative;
+    width: 1080px; height: 1920px;
+    transform-origin: center center;
+    overflow: hidden; direction: rtl;
+  }
+  #bg {
+    position: absolute; inset: 0;
+    width: 100%; height: 100%; object-fit: cover;
+    will-change: transform;
+  }
+  .accent {
+    position: absolute; top: 280px; left: 0; width: 100%;
+    text-align: center;
+    font-size: 44px; font-weight: 700; letter-spacing: 4px;
+    direction: rtl;
+  }
+  .ring-wrap {
+    position: absolute;
+    /* center: cx=540, cy=820, r=320 → top-left = (540-360, 820-360) */
+    top: 460px; left: 180px;
+    width: 720px; height: 720px;
+  }
+  .ring-wrap svg { width: 100%; height: 100%; overflow: visible; }
+  .number {
+    position: absolute; top: 660px; left: 0; width: 100%;
+    text-align: center;
+    font-size: 260px; font-weight: 900; letter-spacing: -6px;
+    line-height: 1;
+  }
+  .support {
+    position: absolute; top: 1350px; left: 0; width: 100%;
+    text-align: center;
+    font-weight: 800; letter-spacing: -1px;
+  }
+  /* Decorative backdrop circle (matches PatternBigNumber.jsx geometry) */
+  .backdrop-circle {
+    position: absolute;
+    width: 720px; height: 720px;
+    border-radius: 50%;
+    top: 260px;
+    will-change: transform, opacity;
+  }
+</style>
+</head>
+<body>
+  <div id="fit">
+    <div id="stage">
+      <img id="bg" alt="" />
+      <div class="backdrop-circle" id="backdrop"></div>
+      <div class="accent" id="accent"></div>
+      <div class="ring-wrap">
+        <svg viewBox="0 0 720 720">
+          <circle id="ringTrack" cx="360" cy="360" r="320" fill="none" stroke-width="34" />
+          <circle id="ringFill"  cx="360" cy="360" r="320" fill="none" stroke-width="34"
+                  stroke-linecap="round"
+                  transform="rotate(-90 360 360)" />
+        </svg>
+      </div>
+      <div class="number" id="number">0</div>
+      <div class="support" id="support"></div>
+    </div>
+  </div>
+
+<script>
+// ─── Palette table — mirrors src/remotion/MotionLibrary.jsx BACKGROUNDS ────
+const BACKGROUNDS = [
+  { file: "/backgrounds/IMG_2946.JPG", tone: "light", text: "#1a1a1a", textSub: "#4a4a4a", accent: "#7a5236", highlight: "#c9a04e", highlightText: "#ffffff", shape: "rgba(0,0,0,0.08)" },
+  { file: "/backgrounds/IMG_2947.JPG", tone: "dark",  text: "#ffffff", textSub: "#E3DABB", accent: "#E8C547", highlight: "#E8C547", highlightText: "#1a1a1a", shape: "rgba(255,255,255,0.12)" },
+  { file: "/backgrounds/IMG_2948.JPG", tone: "dark",  text: "#ffffff", textSub: "#B0E4CC", accent: "#E8814C", highlight: "#E8814C", highlightText: "#ffffff", shape: "rgba(255,255,255,0.10)" },
+  { file: "/backgrounds/IMG_2949.JPG", tone: "light", text: "#1a3a2a", textSub: "#5C7548", accent: "#b8860b", highlight: "#b8860b", highlightText: "#ffffff", shape: "rgba(0,0,0,0.06)" },
+  { file: "/backgrounds/IMG_2950.JPG", tone: "dark",  text: "#ffffff", textSub: "#F4EAC8", accent: "#c9a04e", highlight: "#c9a04e", highlightText: "#1a1a1a", shape: "rgba(255,255,255,0.10)" },
+  { file: "/backgrounds/IMG_2951.JPG", tone: "dark",  text: "#ffffff", textSub: "#E3DABB", accent: "#d4a843", highlight: "#d4a843", highlightText: "#1a1a1a", shape: "rgba(255,255,255,0.10)" },
+  { file: "/backgrounds/IMG_2952.JPG", tone: "light", text: "#1a1a1a", textSub: "#4a4a4a", accent: "#a67c00", highlight: "#a67c00", highlightText: "#ffffff", shape: "rgba(0,0,0,0.07)" },
+];
+
+// ─── Read params ──────────────────────────────────────────────────────────
+const q = new URLSearchParams(location.search);
+const number = parseFloat(q.get("number") ?? q.get("target") ?? q.get("percentage") ?? "90") || 0;
+const suffix = q.get("suffix") ?? "%";
+const support = q.get("support") ?? q.get("label") ?? "";
+const accent = q.get("accent") ?? "";
+const fromVal = parseFloat(q.get("from") ?? "0") || 0;
+const bgSeed = parseInt(q.get("bgSeed") ?? "0", 10) || 0;
+const duration = parseFloat(q.get("duration") ?? "3") || 3; // seconds
+
+const c = BACKGROUNDS[Math.abs(bgSeed) % BACKGROUNDS.length];
+
+// ─── Apply palette ────────────────────────────────────────────────────────
+const $ = (sel) => document.querySelector(sel);
+$("#bg").src = c.file;
+
+const accentEl = $("#accent");
+accentEl.textContent = accent;
+accentEl.style.color = c.accent;
+
+const supportEl = $("#support");
+supportEl.textContent = support;
+supportEl.style.color = c.text;
+
+// Auto-fit support font size
+(function fitSupport() {
+  const len = [...support].length;
+  const base = 88;
+  const max = 14;
+  const fs = len <= max ? base : Math.max(Math.round(base * 0.55), Math.round(base * (max / len)));
+  supportEl.style.fontSize = fs + "px";
+})();
+
+const numberEl = $("#number");
+numberEl.style.color = c.highlight;
+numberEl.style.textShadow = c.tone === "dark"
+  ? "0 8px 40px rgba(0,0,0,0.55)"
+  : "0 4px 16px rgba(255,255,255,0.45)";
+
+$("#ringTrack").setAttribute("stroke", c.shape);
+const ringFill = $("#ringFill");
+ringFill.setAttribute("stroke", c.highlight);
+
+const backdrop = $("#backdrop");
+backdrop.style.backgroundColor = c.shape;
+
+// ─── Ring math ────────────────────────────────────────────────────────────
+const R = 320;
+const CIRC = 2 * Math.PI * R;
+ringFill.setAttribute("stroke-dasharray", CIRC);
+ringFill.setAttribute("stroke-dashoffset", CIRC); // start empty
+
+// ─── Fit stage to viewport ────────────────────────────────────────────────
+function fit() {
+  const stage = $("#stage");
+  const wrap = $("#fit");
+  const sx = wrap.clientWidth / 1080;
+  const sy = wrap.clientHeight / 1920;
+  const s = Math.min(sx, sy);
+  stage.style.transform = `scale(${s})`;
+}
+window.addEventListener("resize", fit);
+fit();
+
+// ─── State holder for the counter (driven by the timeline) ───────────────
+const state = { value: fromVal };
+
+// ─── GSAP timeline — total length = duration seconds ─────────────────────
+gsap.set("#bg",       { scale: c.tone ? 1.06 : 1.06, x: 0 });
+gsap.set("#backdrop", { x: 1080 + 720, opacity: 0 });
+gsap.set(".accent",   { y: -20, opacity: 0 });
+gsap.set(".ring-wrap",{ scale: 0.96, opacity: 0 });
+gsap.set("#number",   { scale: 0.96, opacity: 0 });
+gsap.set(".support",  { y: 30, opacity: 0 });
+
+const tl = gsap.timeline({ paused: true });
+
+// Ken Burns on bg over the full duration
+tl.fromTo("#bg",
+  { scale: 1.10, x:   0 },
+  { scale: 1.05, x: -22, duration, ease: "sine.inOut" }, 0);
+
+// Decorative backdrop circle slides in from the right then drifts gently
+tl.to("#backdrop", { x: 0, opacity: 1, duration: duration * 0.7, ease: "expo.out" }, 0);
+tl.to("#backdrop", { x: -8, duration: duration * 0.3, ease: "sine.inOut" }, duration * 0.7);
+
+// Accent label fades / slides in at the start
+tl.to(".accent", { y: 0, opacity: 1, duration: 0.5, ease: "power3.out" }, 0.05);
+
+// Ring + number appear together
+tl.to(".ring-wrap", { scale: 1, opacity: 1, duration: 0.5, ease: "power3.out" }, 0.10);
+tl.to("#number",    { scale: 1, opacity: 1, duration: 0.5, ease: "power3.out" }, 0.10);
+
+// Counter — driven manually from the timeline's current time. We tried
+// putting this on the timeline as a fromTo on a plain JS object, but GSAP
+// suppresses onUpdate for non-DOM tweens when the parent timeline is paused
+// (which is our default state — the parent app drives play via seek).
+// Reading tl.time() in the parent's onUpdate is reliable and works across
+// both seek-driven preview AND linear playback.
+const countStart = 0.10;
+const countDur = Math.min(2, Math.max(1, duration * 0.7));
+const easePower3Out = gsap.parseEase("power3.out");
+function renderCounter(tlTime) {
+  const localT = Math.max(0, Math.min(1, (tlTime - countStart) / countDur));
+  const eased = easePower3Out(localT);
+  const v = fromVal + eased * (number - fromVal);
+  numberEl.textContent = Math.round(v).toLocaleString("ar-SA") + suffix;
+  const ratio = Math.max(0, Math.min(1, v / 100));
+  ringFill.setAttribute("stroke-dashoffset", CIRC * (1 - ratio));
+}
+// Hook into the timeline so linear playback also updates the counter.
+tl.eventCallback("onUpdate", () => renderCounter(tl.time()));
+
+// Support label drops in shortly after
+tl.to(".support", { y: 0, opacity: 1, duration: 0.5, ease: "power3.out" }, 0.20);
+
+// ─── External control via postMessage ─────────────────────────────────────
+//   { type: "seek", time: <seconds within motion window> }
+//   { type: "pause" }   { type: "play" }   (rare — preview is seek-driven)
+window.addEventListener("message", (e) => {
+  const m = e.data;
+  if (!m || typeof m !== "object") return;
+  if (m.type === "seek") {
+    const t = Math.max(0, Math.min(duration, Number(m.time) || 0));
+    tl.seek(t);
+    tl.pause();
+    renderCounter(t);
+  } else if (m.type === "play") {
+    tl.play();
+  } else if (m.type === "pause") {
+    tl.pause();
+  }
+});
+
+// Initial render at t=0 so the iframe doesn't show a blank stage
+tl.seek(0);
+tl.pause();
+renderCounter(0);
+
+// Tell the parent we're ready — parent should send the first seek then.
+window.parent && window.parent.postMessage({ type: "hf-ready", motion: "counter" }, "*");
+</script>
+</body>
+</html>

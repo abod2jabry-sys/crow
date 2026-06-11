@@ -1,0 +1,185 @@
+<template id="frame-emphasis-template">
+  <div data-composition-id="frame-emphasis" data-width="1080" data-height="1920">
+    <!--
+      Frame Emphasis — for OFFERS / DISCOUNTS / WARRANTIES / PRICE DROPS
+      CUSTOMIZATION (allowed per skill):
+      1. Replace <span class="fe-word"> entries with your video's words (synced to speech)
+      2. Set `data-media-start="X"` on <video> to motion's absolute output start time (mouth-sync)
+      3. Add tatweel ـ to key words for emphasis (e.g., سعـــــر, سابقــــاً)
+      4. Adjust wordTimings array in JS to match your speech word-by-word
+      5. Use cut_silent.mp4 (audio-stripped via `ffmpeg -i cut.mp4 -an -c:v copy cut_silent.mp4`)
+         to avoid double-audio with main-audio in index.html
+    -->
+    <div class="fe-bg"></div>
+    <div class="fe-bg-grid"></div>
+
+    <!-- Caption — single word at a time, centered above frame, NO entry animation (except first word) -->
+    <div class="fe-caption">
+      <span class="fe-word" id="fw-0">كلمـــة١</span>
+      <span class="fe-word" id="fw-1">كلمة٢</span>
+      <span class="fe-word" id="fw-2">كلمة٣</span>
+      <span class="fe-word fe-word-hl" id="fw-3">١٠٠</span>
+      <span class="fe-word" id="fw-4">ريــــال</span>
+      <!-- Add more <span class="fe-word"> entries as needed; match the wordTimings array in JS -->
+    </div>
+
+    <!-- Video frame (shrinks ~75%, drops down, rounded corners) -->
+    <!-- IMPORTANT: src must point to cut_silent.mp4 (audio stripped) -->
+    <!-- data-media-start MUST be set to the motion's absolute output start time so the speaker's mouth syncs with speech -->
+    <div class="fe-frame">
+      <video id="fe-video" class="clip fe-video" src="assets/cut_silent.mp4"
+             data-start="0" data-duration="6.0" data-track-index="5"
+             data-media-start="0"
+             muted playsinline></video>
+    </div>
+
+    <style>
+      [data-composition-id="frame-emphasis"] {
+        position: relative; width: 100%; height: 100%; overflow: hidden;
+        font-family: "IBM Plex Sans Arabic", "Tajawal", sans-serif;
+        background: transparent;
+        direction: rtl;
+      }
+      [data-composition-id="frame-emphasis"] .fe-bg {
+        position: absolute; inset: 0;
+        background:
+          radial-gradient(ellipse 60% 40% at 50% 50%, rgba(255,210,63,0.10), transparent 70%),
+          #0A0D11;
+        opacity: 0;
+      }
+      [data-composition-id="frame-emphasis"] .fe-bg-grid {
+        position: absolute; inset: 0;
+        background-image: url("assets/grid-bg.jpg");
+        background-size: cover; background-position: center;
+        opacity: 0;
+      }
+
+      /* Caption area — words stacked at same absolute position, one visible at a time */
+      [data-composition-id="frame-emphasis"] .fe-caption {
+        position: absolute;
+        left: 0; top: 300px;
+        width: 1080px;
+        height: 220px;
+        z-index: 5;
+        direction: rtl;
+        pointer-events: none;
+      }
+      [data-composition-id="frame-emphasis"] .fe-word {
+        position: absolute;
+        left: 0; right: 0; top: 0;
+        text-align: center;
+        font-size: 130px;
+        font-weight: 900;
+        color: #fff;
+        line-height: 1.1;
+        opacity: 0;
+        text-shadow: 0 0 32px rgba(0,0,0,0.95),
+                     0 8px 28px rgba(0,0,0,0.85);
+      }
+      [data-composition-id="frame-emphasis"] .fe-word-hl {
+        color: #FFD23F;
+        text-shadow: 0 0 32px rgba(255,210,63,0.55),
+                     0 8px 28px rgba(0,0,0,0.85);
+      }
+
+      /* Video frame — uses transform: scale + translate (GPU-smooth) instead of width/height */
+      [data-composition-id="frame-emphasis"] .fe-frame {
+        position: absolute;
+        left: 0; top: 0;
+        width: 1080px; height: 1920px;
+        overflow: hidden;
+        border-radius: 0;
+        box-shadow: 0 0 0 rgba(0,0,0,0);
+        transform-origin: 50% 50%;
+        will-change: transform, border-radius, box-shadow;
+        z-index: 3;
+        opacity: 0;
+      }
+      [data-composition-id="frame-emphasis"] .fe-video {
+        width: 100%; height: 100%;
+        object-fit: cover;
+        object-position: center 32%;
+        display: block;
+      }
+    </style>
+
+    <script src="https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js"></script>
+    <script>
+      window.__timelines = window.__timelines || {};
+      const tl = gsap.timeline({ paused: true });
+
+      // ============= Phase 1 (0 → 0.5s): handoff — main-video zoom-in applied in index.html =============
+
+      // ============= Phase 2 (0.5s): INSTANT CUT — bg + frame at full-screen =============
+      tl.set('[data-composition-id="frame-emphasis"] .fe-bg',      { opacity: 1 }, 0.5);
+      tl.set('[data-composition-id="frame-emphasis"] .fe-bg-grid', { opacity: 1 }, 0.5);
+      tl.set('[data-composition-id="frame-emphasis"] .fe-frame',   { opacity: 1 }, 0.5);
+
+      // ============= Phase 3 (0.5 → 2.0s): smooth shrink + move down (GPU transform) =============
+      // scale 1 → 0.75, y: 0 → 150, rounded corners, drop shadow
+      // Easing: power4.inOut — slow start, fast middle, much slower end (extended deceleration)
+      tl.fromTo('[data-composition-id="frame-emphasis"] .fe-frame',
+        { scale: 1, y: 0, borderRadius: "0px", boxShadow: "0 0 0 rgba(0,0,0,0)" },
+        {
+          scale: 0.75, y: 150,
+          borderRadius: "70px",
+          boxShadow: "0 24px 60px rgba(0,0,0,0.55), 0 0 0 3px rgba(255,210,63,0.18) inset",
+          duration: 1.5,
+          ease: "power4.inOut"
+        }, 0.5);
+
+      // ============= Phase 4: words appear ONE AT A TIME, synced with speech =============
+      // CUSTOMIZE: replace wordTimings array with your video's word timestamps (motion-local time, seconds)
+      // First word has animated entry (drop from top + blur). Subsequent words: instant show.
+      // IMPORTANT: do NOT extend last word's display past UNSHRINK_START (else it overlaps with unshrink).
+      const wordTimings = [
+        { id: 'fw-0', s: 1.80 },
+        { id: 'fw-1', s: 2.50 },
+        { id: 'fw-2', s: 2.90 },
+        { id: 'fw-3', s: 3.40 },   // highlighted word (price/number)
+        { id: 'fw-4', s: 3.85 },
+        // Add more entries to match your word spans...
+      ];
+
+      wordTimings.forEach((w, i) => {
+        const sel = '[data-composition-id="frame-emphasis"] #' + w.id;
+        if (i === 0) {
+          // FIRST word: animated entry — drops from top with blur clearing
+          tl.fromTo(sel,
+            { opacity: 0, y: -50, filter: 'blur(10px)' },
+            { opacity: 1, y: 0, filter: 'blur(0px)', duration: 0.45, ease: 'power3.out' },
+            w.s);
+        } else {
+          // Subsequent words: instant show (no animation)
+          tl.set(sel, { opacity: 1 }, w.s);
+        }
+        const next = wordTimings[i + 1];
+        if (next) {
+          tl.set(sel, { opacity: 0 }, next.s);
+        }
+      });
+
+      // ============= Phase 5 prep: hide all remaining words when unshrink starts =============
+      // CUSTOMIZE: set this time to AFTER the last word's speech ends (so it doesn't overlap unshrink)
+      const UNSHRINK_START = 5.20;
+      tl.set('[data-composition-id="frame-emphasis"] .fe-word', { opacity: 0 }, UNSHRINK_START);
+
+      // ============= Phase 5 (UNSHRINK_START → +0.68s): frame returns — SLOW → FAST (climax) =============
+      tl.to('[data-composition-id="frame-emphasis"] .fe-frame', {
+        scale: 1, y: 0,
+        borderRadius: "0px",
+        boxShadow: "0 0 0 rgba(0,0,0,0)",
+        duration: 0.68,
+        ease: "power3.in"  // slow start, fast end
+      }, UNSHRINK_START);
+
+      // ============= Phase 6: bg disappears INSTANTLY at end of unshrink (no transition) =============
+      tl.set('[data-composition-id="frame-emphasis"] .fe-bg',      { opacity: 0 }, UNSHRINK_START + 0.60);
+      tl.set('[data-composition-id="frame-emphasis"] .fe-bg-grid', { opacity: 0 }, UNSHRINK_START + 0.60);
+
+      // Holder
+      tl.to({}, { duration: 30 }, tl.duration() + 0.1);
+      window.__timelines["frame-emphasis"] = tl;
+    </script>
+  </div>
+</template>

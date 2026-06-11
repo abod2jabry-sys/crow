@@ -1,0 +1,13 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "video-editor",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": ["-c", "cd '/Users/aboaljabr/Documents/مونتاج موقع ٢/video-editor' && unset ANTHROPIC_API_KEY && npm run dev -- -p 3005"],
+      "port": 3005,
+      "url": "http://localhost:3005",
+      "autoPort": false
+    }
+  ]
+}

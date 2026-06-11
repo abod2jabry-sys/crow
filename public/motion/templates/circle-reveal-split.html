@@ -1,0 +1,330 @@
+<template id="circle-reveal-split-template">
+  <div data-composition-id="circle-reveal-split" data-width="1080" data-height="1920">
+    <div class="bg"></div>
+    <div class="bg-grid"></div>
+
+    <!-- Hand-drawn curved lines, draw themselves across the frame BEHIND foreground -->
+    <svg class="brush-bg" viewBox="0 0 1080 1920" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <linearGradient id="brush-grad-1" x1="0" x2="1" y1="0" y2="1">
+          <stop offset="0%"  stop-color="rgba(255,210,63,0)"/>
+          <stop offset="20%" stop-color="rgba(255,210,63,0.55)"/>
+          <stop offset="80%" stop-color="rgba(255,210,63,0.55)"/>
+          <stop offset="100%" stop-color="rgba(255,210,63,0)"/>
+        </linearGradient>
+        <linearGradient id="brush-grad-2" x1="1" x2="0" y1="0" y2="1">
+          <stop offset="0%"   stop-color="rgba(255,255,255,0)"/>
+          <stop offset="25%"  stop-color="rgba(255,255,255,0.18)"/>
+          <stop offset="75%"  stop-color="rgba(255,255,255,0.18)"/>
+          <stop offset="100%" stop-color="rgba(255,255,255,0)"/>
+        </linearGradient>
+      </defs>
+      <!-- single soft translucent swoop from top-left to bottom-right, behind everything -->
+      <path class="brush brush-1"
+            d="M -200 100 C 280 600, 540 900, 880 1400 S 1200 1900, 1300 2100"
+            stroke="rgba(255,255,255,0.08)" stroke-width="90"
+            fill="none" stroke-linecap="round"/>
+    </svg>
+
+    <!-- Return video — full-frame swoops up from below at the end, smooth handoff -->
+    <div class="return-wrap">
+      <video id="crs-return" class="clip return-video" src="assets/source-video.mp4"
+             data-start="0" data-duration="8.5" data-track-index="6" data-volume="0"
+             muted playsinline></video>
+    </div>
+
+    <!-- The creator's clip — starts FULL-FRAME, morphs into a circle in upper area -->
+    <div class="vc-frame">
+      <video id="crs-video" class="clip vc-video" src="assets/source-video.mp4"
+             data-start="0" data-duration="8.5" data-track-index="5" data-volume="0"
+             muted playsinline></video>
+      <div class="vc-ring"></div>
+    </div>
+
+    <!-- "Screenshot from the internet" rectangle, slides up from below -->
+    <div class="ss-wrap">
+      <div class="ss-card">
+        <div class="ss-bar">
+          <div class="ss-dot ss-dot-r"></div>
+          <div class="ss-dot ss-dot-y"></div>
+          <div class="ss-dot ss-dot-g"></div>
+          <div class="ss-url">
+            <span class="ss-lock">🔒</span>
+            <span class="ss-domain">research.gov</span>
+          </div>
+        </div>
+        <div class="ss-body">
+          <div class="ss-eyebrow">دراسة منشورة</div>
+          <h3 class="ss-headline">٧٨٪ من المستخدمين<br/>لاحظوا تحسّن خلال أسبوعين</h3>
+          <div class="ss-meta">
+            <span class="ss-pill">طب وصحة</span>
+            <span class="ss-source">المصدر: المجلة العربية للصحة</span>
+          </div>
+          <div class="ss-graph">
+            <div class="ss-bar-row"><span class="ss-bar-label">قبل</span><div class="ss-bar-track"><div class="ss-bar-fill ss-bar-fill-before"></div></div><span class="ss-bar-val">٢٢٪</span></div>
+            <div class="ss-bar-row"><span class="ss-bar-label">بعد</span><div class="ss-bar-track"><div class="ss-bar-fill ss-bar-fill-after"></div></div><span class="ss-bar-val">٧٨٪</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <style>
+      [data-composition-id="circle-reveal-split"] {
+        position: relative; width: 100%; height: 100%; overflow: hidden;
+        font-family: "Tajawal", sans-serif;
+        background: #0A0D11;
+        direction: rtl;
+      }
+      [data-composition-id="circle-reveal-split"] .bg {
+        position: absolute; inset: 0;
+        background:
+          radial-gradient(ellipse 60% 40% at 50% 30%, rgba(255,210,63,0.06), transparent 70%),
+          radial-gradient(ellipse 70% 50% at 50% 80%, rgba(40,50,60,0.4), transparent 70%),
+          #0A0D11;
+      }
+      [data-composition-id="circle-reveal-split"] .bg-grid {
+        position: absolute; inset: 0;
+        background-image: url("assets/grid-bg.jpg");
+        background-size: cover;
+        background-position: center;
+      }
+
+      /* Creator clip frame — full screen at start, morphs to circle */
+      [data-composition-id="circle-reveal-split"] .vc-frame {
+        position: absolute;
+        left: 50%; top: 50%;
+        width: 1080px; height: 1920px;
+        margin-left: -540px; margin-top: -960px;
+        overflow: hidden;
+        border-radius: 0;
+        will-change: width, height, margin, top, border-radius;
+        box-shadow: 0 0 0 rgba(255,210,63,0);
+        z-index: 3;
+      }
+      [data-composition-id="circle-reveal-split"] .vc-video {
+        width: 100%; height: 100%;
+        object-fit: cover;
+        object-position: center 32%;
+        display: block;
+      }
+
+      /* Return video — covers full frame, hidden initially */
+      [data-composition-id="circle-reveal-split"] .return-wrap {
+        position: absolute;
+        left: 0; top: 0;
+        width: 1080px; height: 1920px;
+        overflow: hidden;
+        opacity: 0;
+        z-index: 5;
+        will-change: transform, opacity;
+      }
+      [data-composition-id="circle-reveal-split"] .return-video {
+        width: 100%; height: 100%;
+        object-fit: cover;
+        object-position: center 32%;
+        display: block;
+      }
+      [data-composition-id="circle-reveal-split"] .vc-ring {
+        position: absolute; inset: 0;
+        border-radius: inherit;
+        border: 3px solid rgba(255,210,63,0);
+        pointer-events: none;
+      }
+
+      /* Internet screenshot card */
+      [data-composition-id="circle-reveal-split"] .ss-wrap {
+        position: absolute;
+        left: 50%; bottom: 380px;
+        margin-left: -440px;
+        width: 880px;
+        z-index: 2;
+      }
+
+      /* Hand-drawn brush lines, BEHIND the card */
+      [data-composition-id="circle-reveal-split"] .brush-bg {
+        position: absolute;
+        inset: 0;
+        width: 100%; height: 100%;
+        z-index: 1;
+        pointer-events: none;
+        overflow: visible;
+        filter: drop-shadow(0 0 12px rgba(255,210,63,0.25));
+      }
+      [data-composition-id="circle-reveal-split"] .brush {
+        opacity: 0;
+      }
+      [data-composition-id="circle-reveal-split"] .ss-card {
+        background: #FFFFFF;
+        border-radius: 28px;
+        overflow: hidden;
+        box-shadow:
+          0 40px 100px rgba(0,0,0,0.55),
+          0 0 0 1px rgba(255,255,255,0.1);
+      }
+      [data-composition-id="circle-reveal-split"] .ss-bar {
+        display: flex; align-items: center; gap: 10px;
+        background: #EFF2F6;
+        padding: 18px 22px;
+        border-bottom: 1px solid #DDE2EA;
+        direction: ltr;
+      }
+      [data-composition-id="circle-reveal-split"] .ss-dot {
+        width: 14px; height: 14px; border-radius: 50%;
+      }
+      [data-composition-id="circle-reveal-split"] .ss-dot-r { background: #FF5C5C; }
+      [data-composition-id="circle-reveal-split"] .ss-dot-y { background: #FFD23F; }
+      [data-composition-id="circle-reveal-split"] .ss-dot-g { background: #3DDC97; }
+      [data-composition-id="circle-reveal-split"] .ss-url {
+        flex: 1;
+        margin-left: 14px;
+        background: #FFFFFF;
+        border: 1px solid #DDE2EA;
+        border-radius: 999px;
+        padding: 8px 18px;
+        display: flex; align-items: center; gap: 10px;
+        font-size: 22px;
+        color: #4A5560;
+      }
+      [data-composition-id="circle-reveal-split"] .ss-lock { font-size: 18px; }
+      [data-composition-id="circle-reveal-split"] .ss-domain { font-weight: 600; color: #1A2330; }
+
+      [data-composition-id="circle-reveal-split"] .ss-body { padding: 48px 56px; }
+      [data-composition-id="circle-reveal-split"] .ss-eyebrow {
+        font-size: 22px; font-weight: 700;
+        color: #B07F00;
+        letter-spacing: 4px;
+        margin-bottom: 18px;
+      }
+      [data-composition-id="circle-reveal-split"] .ss-headline {
+        font-size: 56px; font-weight: 800;
+        color: #1A2330;
+        line-height: 1.2;
+        margin: 0 0 28px;
+      }
+      [data-composition-id="circle-reveal-split"] .ss-meta {
+        display: flex; align-items: center; gap: 18px;
+        margin-bottom: 36px;
+      }
+      [data-composition-id="circle-reveal-split"] .ss-pill {
+        background: #1A2330; color: #FFD23F;
+        font-size: 20px; font-weight: 700;
+        padding: 8px 18px;
+        border-radius: 999px;
+      }
+      [data-composition-id="circle-reveal-split"] .ss-source { font-size: 20px; color: #6B7480; }
+
+      [data-composition-id="circle-reveal-split"] .ss-graph {
+        display: flex; flex-direction: column; gap: 16px;
+      }
+      [data-composition-id="circle-reveal-split"] .ss-bar-row {
+        display: flex; align-items: center; gap: 14px;
+        font-size: 24px; font-weight: 700;
+      }
+      [data-composition-id="circle-reveal-split"] .ss-bar-label { width: 70px; color: #4A5560; }
+      [data-composition-id="circle-reveal-split"] .ss-bar-track {
+        flex: 1; height: 22px;
+        background: #EFF2F6;
+        border-radius: 999px;
+        overflow: hidden;
+      }
+      [data-composition-id="circle-reveal-split"] .ss-bar-fill { height: 100%; border-radius: 999px; }
+      [data-composition-id="circle-reveal-split"] .ss-bar-fill-before { background: linear-gradient(90deg, #C9302C, #FF5C5C); width: 22%; }
+      [data-composition-id="circle-reveal-split"] .ss-bar-fill-after  { background: linear-gradient(90deg, #1A8A5C, #3DDC97); width: 78%; }
+      [data-composition-id="circle-reveal-split"] .ss-bar-val {
+        width: 70px; text-align: left;
+        font-family: "Inter", "Tajawal", sans-serif;
+        color: #1A2330;
+        font-variant-numeric: tabular-nums;
+      }
+    </style>
+
+    <script src="https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js"></script>
+    <script>
+      window.__timelines = window.__timelines || {};
+      const tl = gsap.timeline({ paused: true });
+      const DUR = 10;
+
+      // ============= Phase 1 (0 → 2.4s): video plays FULL-FRAME =============
+      // (no animation needed — the .vc-frame initial CSS is already full-screen)
+
+      // ============= Phase 2 (2.4 → 4.0s): SHRINK into a small circle =============
+      // Final state: 620×620 circle centered in upper area (top:23%)
+      tl.to('[data-composition-id="circle-reveal-split"] .vc-frame', {
+        width: 620, height: 620,
+        marginLeft: -310, marginTop: -310,
+        top: "27%",
+        borderRadius: "50%",
+        duration: 1.5,
+        ease: "expo.inOut"
+      }, 2.4);
+
+      // Ring fades in as the circle forms
+      tl.to('[data-composition-id="circle-reveal-split"] .vc-ring', {
+        borderColor: "rgba(255,210,63,0.55)",
+        duration: 0.8, ease: "power2.out"
+      }, 3.2);
+
+      // Glow appears around the new circle
+      tl.to('[data-composition-id="circle-reveal-split"] .vc-frame', {
+        boxShadow: "0 30px 80px rgba(0,0,0,0.6), 0 0 100px rgba(255,210,63,0.18)",
+        duration: 0.8, ease: "power2.out"
+      }, 3.2);
+
+      // Hand-drawn brush lines — each path draws itself with stroke-dashoffset
+      const brushes = document.querySelectorAll('[data-composition-id="circle-reveal-split"] .brush');
+      brushes.forEach(p => {
+        const len = p.getTotalLength();
+        p.style.strokeDasharray = len;
+        p.style.strokeDashoffset = len;
+      });
+
+      // Single brush stroke — draws across the frame behind everything
+      tl.set('[data-composition-id="circle-reveal-split"] .brush-1', { opacity: 1 }, 3.0);
+      tl.to('[data-composition-id="circle-reveal-split"] .brush-1', {
+        strokeDashoffset: 0,
+        duration: 2.0, ease: "power2.inOut"
+      }, 3.0);
+
+      // ============= Phase 3 (3.5 → 5.0s): screenshot rises from below (faster, 1.5s) =============
+      tl.fromTo('[data-composition-id="circle-reveal-split"] .ss-wrap',
+        { y: 1300, opacity: 0 },
+        { y: 0, opacity: 1, duration: 1.5, ease: "expo.out" }, 3.5);
+
+      // Stagger card interior — appears after the card has mostly landed (compressed timings)
+      tl.fromTo('[data-composition-id="circle-reveal-split"] .ss-eyebrow',
+        { y: 30, opacity: 0 },
+        { y: 0, opacity: 1, duration: 0.5, ease: "expo.out" }, 4.2);
+      tl.fromTo('[data-composition-id="circle-reveal-split"] .ss-headline',
+        { y: 50, opacity: 0 },
+        { y: 0, opacity: 1, duration: 0.6, ease: "expo.out" }, 4.35);
+      tl.fromTo('[data-composition-id="circle-reveal-split"] .ss-meta',
+        { y: 30, opacity: 0 },
+        { y: 0, opacity: 1, duration: 0.5, ease: "expo.out" }, 4.55);
+      tl.fromTo('[data-composition-id="circle-reveal-split"] .ss-bar-row',
+        { y: 30, opacity: 0 },
+        { y: 0, opacity: 1, duration: 0.5, ease: "expo.out", stagger: 0.1 }, 4.7);
+      tl.fromTo('[data-composition-id="circle-reveal-split"] .ss-bar-fill-before',
+        { width: "0%" }, { width: "22%", duration: 0.7, ease: "expo.out" }, 4.85);
+      tl.fromTo('[data-composition-id="circle-reveal-split"] .ss-bar-fill-after',
+        { width: "0%" }, { width: "78%", duration: 1.0, ease: "expo.out" }, 5.0);
+
+      // ============= Phase 5 (6.0 → 7.0s): foreground SLIGHT upward shift (1s earlier) =============
+      tl.to('[data-composition-id="circle-reveal-split"] .vc-frame',
+        { y: -80, duration: 1.0, ease: "power3.in" }, 6.0);
+      tl.to('[data-composition-id="circle-reveal-split"] .ss-wrap',
+        { y: -80, duration: 1.0, ease: "power3.in" }, 6.0);
+      tl.to('[data-composition-id="circle-reveal-split"] .brush-bg',
+        { y: -80, duration: 1.0, ease: "power3.in" }, 6.0);
+
+      // ============= Phase 6 (7.0s): INSTANT CUT — new shot appears =============
+      tl.set('[data-composition-id="circle-reveal-split"] .return-wrap',
+        { opacity: 1, scale: 1.08, y: 80 }, 7.0);
+
+      // ============= Phase 7 (7.0 → 8.5s): new shot pans UP, fast → slow =============
+      tl.to('[data-composition-id="circle-reveal-split"] .return-wrap',
+        { y: 0, duration: 1.5, ease: "expo.out" }, 7.0);
+
+      window.__timelines["circle-reveal-split"] = tl;
+    </script>
+  </div>
+</template>

@@ -1,0 +1,107 @@
+import { readFile } from "fs/promises";
+import { join } from "path";
+import { existsSync } from "fs";
+
+export const dynamic = "force-dynamic";
+
+export async function POST(request) {
+  try {
+    const { projectId } = await request.json();
+    if (!projectId) {
+      return new Response(JSON.stringify({ error: "projectId مطلوب" }), { status: 400, headers: { "Content-Type": "application/json" } });
+    }
+
+    const apiKey = process.env.OPENROUTER_API_KEY;
+    if (!apiKey) return new Response(JSON.stringify({ error: "مفتاح API مفقود" }), { status: 500, headers: { "Content-Type": "application/json" } });
+
+    const projectDir = join(process.cwd(), "projects", projectId);
+
+    // Gather project data
+    let speechBlocks = [];
+    try { speechBlocks = JSON.parse(await readFile(join(projectDir, "speech_blocks.json"), "utf-8")); } catch {}
+
+    let decisions = [];
+    try { decisions = JSON.parse(await readFile(join(projectDir, "segments_decision.json"), "utf-8")); } catch {}
+
+    let motionCodes = [];
+    try { motionCodes = JSON.parse(await readFile(join(projectDir, "motion_codes.json"), "utf-8")); } catch {}
+
+    let finalSegments = {};
+    try { finalSegments = JSON.parse(await readFile(join(projectDir, "final_segments.json"), "utf-8")); } catch {}
+
+    let aiPass1 = {};
+    try { aiPass1 = JSON.parse(await readFile(join(projectDir, "ai_pass1.json"), "utf-8")); } catch {}
+
+    const hasFinalOutput = existsSync(join(projectDir, "final_output.mp4"));
+
+    // Build context for AI
+    const fullTranscript = speechBlocks.map((b, i) => `[${i}] [${b.start.toFixed(1)}s-${b.end.toFixed(1)}s] "${b.text}"`).join("\n");
+
+    const removedBlocks = decisions.filter(d => d.status === "remove").map(d =>
+      `[${d.start.toFixed(1)}s-${d.end.toFixed(1)}s] "${d.text}" — سبب: ${d.reason || "غير محدد"}`
+    ).join("\n");
+
+    const keptBlocks = decisions.filter(d => d.status === "keep").map(d =>
+      `[${d.start.toFixed(1)}s-${d.end.toFixed(1)}s] "${d.text}"`
+    ).join("\n");
+
+    const motionInfo = motionCodes.map((m, i) => {
+      const hasBroll = m.type === "broll" && m.filename;
+      return `[${i}] type=${m.type} ${hasBroll ? "✅ ملف موجود" : m.type === "broll" ? "❌ بدون ملف" : ""} seg=${m.segmentIndex} desc="${(m.motionDescription || "").substring(0, 50)}"`;
+    }).join("\n");
+
+    const prompt = `أنت مونتير محترف. حلل المشروع وأعطني ملاحظات عملية مختصرة.
+
+## النص:
+${fullTranscript}
+
+## محذوف:
+${removedBlocks || "لا يوجد"}
+
+## البي رول والموشن:
+${motionInfo || "لا يوجد"}
+
+## حالة:
+- سيجمنتات: ${finalSegments.segments?.length || 0} | مدة: ${finalSegments.totalDuration?.toFixed(1) || "?"}ث
+- فيديو نهائي: ${hasFinalOutput ? "✅" : "❌"}
+
+## ركّز على:
+
+1. **منتجات/أسماء مذكورة**: أي منتج، تطبيق، شركة، أو اسم شخص ذُكر بالنص → اكتب "📸 نحتاج صورة لـ [الاسم] عند [الوقت]ث" وأضف زر رفع: {{رفع: time=[الوقت],desc=[وصف اللقطة]}}
+
+2. **مراجعة البي رول**: لكل بي رول موجود، هل فعلاً يوصل الفكرة؟ مثلاً لو المتحدث يتكلم عن "الأكل الصحي" والبي رول لقطة عشوائية — نبّه. بس إذا البي رول مناسب لا تعلق عليه.
+
+3. **لحظات تحتاج لقطات**: أجزاء بالفيديو فيها شرح بصري (أرقام، مقارنات، خطوات) وما عندها بي رول.
+
+## قواعد:
+- MAX 4 سطور — كل سطر نقطة وحدة
+- إيموجي واحد بداية كل سطر
+- لا تذكر أشياء تمام — بس المشاكل
+- إذا كل شي تمام: "✅ المشروع جاهز" بسطر واحد
+- في النهاية أضف 1-2 زر: {{زر: نص الأمر}}`;
+
+    const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: process.env.CLAUDE_MODEL || "anthropic/claude-sonnet-4-6",
+        messages: [{ role: "user", content: prompt }],
+        temperature: 0.3,
+        max_tokens: 400,
+      }),
+    });
+
+    const data = await res.json();
+    // No fallback string — if the LLM returns nothing, return empty so the
+    // caller can decide whether to show anything. The previous fallback
+    // "ما قدرت أحلل المشروع" leaked into the chat on every project open
+    // when OPENROUTER_API_KEY was missing/invalid, which the user
+    // explicitly reported as wrong UX.
+    const review = data.choices?.[0]?.message?.content || "";
+
+    return new Response(JSON.stringify({ review }), { headers: { "Content-Type": "application/json" } });
+  } catch (err) {
+    console.error("[ai-review] Error:", err);
+    return new Response(JSON.stringify({ error: err.message }), { status: 500, headers: { "Content-Type": "application/json" } });
+  }
+}

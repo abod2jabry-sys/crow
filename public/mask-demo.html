@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html,body { width:100%; height:100%; background:#000; overflow:hidden; }
+  .stage {
+    position:relative; width:1080px; height:1920px;
+    margin:0 auto; overflow:hidden;
+    font-family:"SF Arabic","Geeza Pro","Arial",sans-serif;
+  }
+  /* Layer 1: background */
+  .bg {
+    position:absolute; inset:0;
+    background:linear-gradient(135deg,#0f1f4d 0%,#2a1054 45%,#7a1530 100%);
+  }
+  /* Layer 2: text BEHIND the person */
+  .text {
+    position:absolute; inset:0;
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    text-align:center; gap:10px;
+  }
+  .text .big {
+    font-size:300px; font-weight:900; line-height:0.9;
+    color:#ffd23f;
+    text-shadow:0 8px 40px rgba(0,0,0,.5);
+    letter-spacing:-4px;
+  }
+  .text .sub {
+    font-size:120px; font-weight:800; color:#ffffff;
+    -webkit-text-stroke:3px rgba(0,0,0,.35);
+  }
+  /* Layer 3: cut-out person ON TOP (alpha webm) */
+  .person {
+    position:absolute; inset:0;
+    width:100%; height:100%; object-fit:cover;
+  }
+</style>
+</head>
+<body>
+  <div class="stage">
+    <div class="bg"></div>
+    <div class="text">
+      <div class="big">انطلق</div>
+      <div class="sub">نحو القمة</div>
+    </div>
+    <video class="person" src="/clip_alpha.webm" autoplay muted loop playsinline></video>
+  </div>
+</body>
+</html>

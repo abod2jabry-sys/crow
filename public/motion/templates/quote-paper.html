@@ -1,0 +1,322 @@
+<template id="quote-paper-template">
+  <div data-composition-id="quote-paper" data-width="1080" data-height="1920">
+    <div class="bg"></div>
+    <div class="bg-grid"></div>
+
+    <!-- Original video — full-frame at start, exits LEFT during handoff -->
+    <div class="orig-wrap">
+      <video id="qp-video" class="clip orig-video" src="assets/source-video.mp4"
+             data-start="0" data-duration="8" data-track-index="5" data-volume="0"
+             muted playsinline></video>
+    </div>
+
+    <!-- 45% black shadow overlay above orig video, below the scene -->
+    <div class="qp-shadow-overlay"></div>
+
+    <!-- Background brush stroke — MIRRORED: draws from RIGHT to LEFT (top-right → bottom-left) -->
+    <svg class="brush-bg" viewBox="0 0 1080 1920" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">
+      <path class="brush brush-1"
+            d="M 930 -350 C 860 250, 600 850, 280 1400 S -120 1950, -320 2200"
+            stroke="rgba(58, 58, 58, 0.75)" stroke-width="150"
+            fill="none" stroke-linecap="butt"/>
+    </svg>
+
+    <!-- Quote scene — paper card with the verified Hadith -->
+    <div class="qp-scene">
+      <!-- Lined notebook paper -->
+      <div class="qp-paper">
+        <!-- Hole-punched margin on the right (RTL) -->
+        <div class="qp-holes">
+          <span></span><span></span><span></span><span></span><span></span>
+        </div>
+
+        <!-- Quote eyebrow / source -->
+        <div class="qp-source">حديث شريف</div>
+
+        <!-- The verified Hadith — text appears word-by-word bottom-to-top in 1s -->
+        <div class="qp-text">
+          <span class="qp-word">إنما</span>
+          <span class="qp-word">الأعمال</span>
+          <span class="qp-word">بالنيات</span>
+        </div>
+
+        <!-- Citation -->
+        <div class="qp-cite">رواه البخاري ومسلم</div>
+      </div>
+    </div>
+
+    <!-- Return video -->
+    <div class="return-wrap">
+      <video id="qp-return" class="clip return-video" src="assets/source-video.mp4"
+             data-start="0" data-duration="8" data-track-index="6" data-volume="0"
+             muted playsinline></video>
+    </div>
+
+    <!-- 45% black shadow overlay above return video too -->
+    <div class="qp-shadow-overlay-end"></div>
+
+    <!-- ⚠️ FEATURE (2026-05-20): user-requested top shadow image above the paper scene.
+         Visible during scene phase (2.5 → motion end) to give depth + match the shadow
+         look the user wanted "above the motion". -->
+    <img class="qp-top-shadow" src="assets/shadow-overlay.png" alt="" />
+
+    <style>
+      [data-composition-id="quote-paper"] {
+        position: relative; width: 100%; height: 100%; overflow: hidden;
+        font-family: "Tajawal", sans-serif;
+        background: #0A0D11;
+        direction: rtl;
+      }
+      [data-composition-id="quote-paper"] .bg {
+        position: absolute; inset: 0;
+        background:
+          radial-gradient(ellipse 60% 40% at 50% 40%, rgba(255,210,63,0.08), transparent 70%),
+          #0A0D11;
+      }
+      [data-composition-id="quote-paper"] .bg-grid {
+        position: absolute; inset: 0;
+        background-image: url("assets/grid-bg.jpg");
+        background-size: cover;
+        background-position: center;
+      }
+      [data-composition-id="quote-paper"] .brush-bg {
+        position: absolute; inset: 0;
+        width: 100%; height: 100%;
+        z-index: 3;
+        pointer-events: none;
+        overflow: visible;
+      }
+      [data-composition-id="quote-paper"] .brush { opacity: 0; }
+
+      /* Original video */
+      [data-composition-id="quote-paper"] .orig-wrap {
+        position: absolute;
+        left: 0; top: 0;
+        width: 1080px; height: 1920px;
+        overflow: hidden;
+        z-index: 4;
+        transform-origin: center center;
+        will-change: transform, opacity;
+      }
+      [data-composition-id="quote-paper"] .orig-video {
+        width: 100%; height: 100%;
+        object-fit: cover;
+        object-position: center 32%;
+        display: block;
+      }
+      /* ⚠️ FIX (2026-05-20): qp-shadow-overlay defaults to opacity 0 so it doesn't
+         darken main-video during the entry kinetic handoff (zoom-in phase before scene
+         cut). GSAP fades it in at scene-reveal time. Previously this was opacity 1 by
+         default → user saw 45% black tint over speaker during the zoom-in. */
+      [data-composition-id="quote-paper"] .qp-shadow-overlay {
+        position: absolute; inset: 0;
+        background: rgba(0, 0, 0, 0.45);
+        z-index: 4;
+        opacity: 0;
+        pointer-events: none;
+      }
+      [data-composition-id="quote-paper"] .qp-shadow-overlay-end {
+        position: absolute; inset: 0;
+        background: rgba(0, 0, 0, 0.45);
+        z-index: 7;
+        opacity: 0;
+        pointer-events: none;
+      }
+      [data-composition-id="quote-paper"] .qp-top-shadow {
+        position: absolute; inset: 0;
+        width: 1080px; height: 1920px;
+        object-fit: cover;
+        opacity: 0;
+        z-index: 8;
+        pointer-events: none;
+      }
+
+      /* Quote scene */
+      [data-composition-id="quote-paper"] .qp-scene {
+        position: absolute;
+        left: 0; top: 0;
+        width: 1080px; height: 1920px;
+        z-index: 5;
+        opacity: 0;
+        will-change: transform, opacity;
+      }
+
+      /* Lined notebook paper card */
+      [data-composition-id="quote-paper"] .qp-paper {
+        position: absolute;
+        left: 50%; top: 50%;
+        width: 820px;
+        padding: 280px 90px 260px;
+        background:
+          /* Horizontal lines */
+          repeating-linear-gradient(
+            180deg,
+            #f3e9cf 0px,
+            #f3e9cf 88px,
+            rgba(160, 100, 50, 0.25) 89px,
+            #f3e9cf 90px
+          );
+        border-radius: 6px;
+        box-shadow:
+          0 30px 80px rgba(0,0,0,0.6),
+          0 0 0 1px rgba(0,0,0,0.15) inset,
+          0 60px 100px -40px rgba(0,0,0,0.4);
+      }
+
+      /* Hole-punched margin on the RIGHT side (RTL) */
+      [data-composition-id="quote-paper"] .qp-holes {
+        position: absolute;
+        right: 30px; top: 0; bottom: 0;
+        width: 30px;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-around;
+        padding: 60px 0;
+        pointer-events: none;
+      }
+      [data-composition-id="quote-paper"] .qp-holes span {
+        width: 22px; height: 22px;
+        border-radius: 50%;
+        background: #0A0D11;
+        box-shadow: inset 0 2px 4px rgba(0,0,0,0.55);
+      }
+
+      [data-composition-id="quote-paper"] .qp-source {
+        font-size: 30px;
+        font-weight: 700;
+        color: #8a6f2b;
+        letter-spacing: 6px;
+        text-align: center;
+        margin-bottom: 36px;
+      }
+
+      [data-composition-id="quote-paper"] .qp-text {
+        text-align: center;
+        font-size: 96px;
+        font-weight: 800;
+        color: #1A1612;
+        line-height: 1.5;
+      }
+      [data-composition-id="quote-paper"] .qp-word {
+        display: inline-block;
+        margin: 0 12px;
+        opacity: 0;
+      }
+
+      [data-composition-id="quote-paper"] .qp-cite {
+        margin-top: 40px;
+        font-size: 30px;
+        font-weight: 600;
+        color: #6b5530;
+        text-align: center;
+        opacity: 0;
+      }
+
+      /* Return video */
+      [data-composition-id="quote-paper"] .return-wrap {
+        position: absolute;
+        left: 0; top: 0;
+        width: 1080px; height: 1920px;
+        overflow: hidden;
+        opacity: 0;
+        z-index: 6;
+        transform-origin: center center;
+        will-change: transform, opacity;
+      }
+      [data-composition-id="quote-paper"] .return-video {
+        width: 100%; height: 100%;
+        object-fit: cover;
+        object-position: center 32%;
+        display: block;
+      }
+    </style>
+
+    <script src="https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js"></script>
+    <script>
+      window.__timelines = window.__timelines || {};
+      const tl = gsap.timeline({ paused: true });
+
+      // Initial states
+      gsap.set('[data-composition-id="quote-paper"] .orig-wrap', { scale: 1.0 });
+      gsap.set('[data-composition-id="quote-paper"] .return-wrap', { scale: 1.2 });
+
+      // Brush stroke-dash setup (reversed direction — draws right→left)
+      const _brushes = document.querySelectorAll('[data-composition-id="quote-paper"] .brush');
+      _brushes.forEach(p => {
+        const len = p.getTotalLength();
+        p.style.strokeDasharray = len;
+        p.style.strokeDashoffset = len;
+      });
+
+      // ============= Phase 1 (0 → 1.0s): orig natural =============
+
+      // ============= Phase 1b (1.0 → 2.0s): camera push-in zoom =============
+      tl.to('[data-composition-id="quote-paper"] .orig-wrap',
+        { scale: 1.2, duration: 1.0, ease: "expo.out" }, 1.0);
+
+      // ============= Phase 2 (1.7 → 2.5s): orig shifts LEFT =============
+      tl.to('[data-composition-id="quote-paper"] .orig-wrap',
+        { x: -80, duration: 0.8, ease: "power3.in" }, 1.7);
+
+      // ============= Phase 3 (2.5s): INSTANT CUT — show scene =============
+      tl.set('[data-composition-id="quote-paper"] .orig-wrap', { opacity: 0 }, 2.5);
+      tl.set('[data-composition-id="quote-paper"] .qp-scene',
+        { opacity: 1, x: 80 }, 2.5);
+      // ⚠️ FIX (2026-05-20): bottom shadow under paper appears WITH scene (not from start of motion).
+      // Previously qp-shadow-overlay defaulted to opacity:1 → darkened main-video during entry zoom.
+      tl.set('[data-composition-id="quote-paper"] .qp-shadow-overlay', { opacity: 0.5 }, 2.5);
+      // Top shadow above paper (z:8) — same fade-in time as scene
+      tl.set('[data-composition-id="quote-paper"] .qp-top-shadow', { opacity: 0.5 }, 2.5);
+
+      // ============= Phase 4 (2.5 → 4.0s): scene settles =============
+      tl.to('[data-composition-id="quote-paper"] .qp-scene',
+        { x: 0, duration: 1.5, ease: "expo.out" }, 2.5);
+
+      // Brush draws in — REVERSED direction (right→left) since path starts at top-right
+      tl.set('[data-composition-id="quote-paper"] .brush-1', { opacity: 1 }, 2.9);
+      tl.to('[data-composition-id="quote-paper"] .brush-1',
+        { strokeDashoffset: 0, duration: 2.6, ease: "power2.inOut" }, 2.9);
+
+      // Paper REVEALS from top-left corner diagonally to bottom-right — fast→slow & smooth
+      gsap.set('[data-composition-id="quote-paper"] .qp-paper',
+        { xPercent: -50, yPercent: -50, clipPath: "inset(0% 100% 100% 0%)" });
+      tl.to('[data-composition-id="quote-paper"] .qp-paper',
+        { clipPath: "inset(0% 0% 0% 0%)", duration: 1.0, ease: "expo.out" }, 2.7);
+
+      // Source label fades in AFTER paper unfolds
+      tl.fromTo('[data-composition-id="quote-paper"] .qp-source',
+        { opacity: 0, y: -10 },
+        { opacity: 1, y: 0, duration: 0.5, ease: "expo.out" }, 3.5);
+
+      // ============= Phase 5 (3.9 → 4.9s): words rise bottom→top within 1 second =============
+      // Starts after paper unfolds. 3 words × 0.3s stagger × 0.4s each = ~1s total
+      tl.fromTo('[data-composition-id="quote-paper"] .qp-word',
+        { opacity: 0, y: 50 },
+        { opacity: 1, y: 0, duration: 0.4, ease: "expo.out", stagger: 0.3 }, 3.9);
+
+      // Citation fades in after the words
+      tl.fromTo('[data-composition-id="quote-paper"] .qp-cite',
+        { opacity: 0, y: 10 },
+        { opacity: 1, y: 0, duration: 0.5, ease: "expo.out" }, 5.1);
+
+      // ============= Phase 6 (6.0 → 6.8s): EXIT — scene shifts LEFT =============
+      tl.to('[data-composition-id="quote-paper"] .qp-scene',
+        { x: -80, duration: 0.8, ease: "power3.in" }, 6.0);
+
+      // ============= Phase 7 (6.8s): INSTANT CUT — return video + show end shadow =============
+      tl.set('[data-composition-id="quote-paper"] .qp-scene', { opacity: 0 }, 6.8);
+      tl.set('[data-composition-id="quote-paper"] .return-wrap',
+        { opacity: 1, x: 80 }, 6.8);
+      tl.set('[data-composition-id="quote-paper"] .qp-shadow-overlay-end',
+        { opacity: 1 }, 6.8);
+
+      // ============= Phase 8 (6.8 → 8.0s): return settles + pull-back =============
+      tl.to('[data-composition-id="quote-paper"] .return-wrap',
+        { x: 0, duration: 1.2, ease: "expo.out" }, 6.8);
+      tl.to('[data-composition-id="quote-paper"] .return-wrap',
+        { scale: 1.0, duration: 0.8, ease: "expo.out" }, 7.2);
+
+      window.__timelines["quote-paper"] = tl;
+    </script>
+  </div>
+</template>
