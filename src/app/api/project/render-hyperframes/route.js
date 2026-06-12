@@ -95,7 +95,7 @@ const escapeHtml = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;"
 
 // Step B — generate master.html: a HyperFrames composition gluing cut.mp4
 // + AI motion iframes + caption/headline/broll overlays + audio.
-function buildMasterHtml({ projectId, totalSec, videoInfo, motionsPlan, brollsPlan, captions, headlines, headlineStyle, baseUrl, audioTracks, fontId, customFonts, captionStyle, hookStyle = 1, headlineYPosition = 0, headlineXPosition = 0, headlineScale = 1, icons = [], noHook = false, allSplit = false }) {
+function buildMasterHtml({ projectId, totalSec, videoInfo, motionsPlan, brollsPlan, captions, headlines, headlineStyle, baseUrl, audioTracks, fontId, customFonts, captionStyle, hookStyle = 1, headlineYPosition = 0, headlineXPosition = 0, headlineScale = 1, icons = [], noHook = false, allSplit = false, logoUrl = null, logoPosition = "top-left", colorSettings = null, effectsSettings = null, backgroundOverlay = null }) {
   const W = videoInfo.width || 1080;
   const H = videoInfo.height || 1920;
   // Resolve user-selected font. Custom uploaded fonts win over built-in
@@ -108,6 +108,68 @@ function buildMasterHtml({ projectId, totalSec, videoInfo, motionsPlan, brollsPl
   // @font-face entries for custom uploads — load each from /api/video so the
   // headless Chromium fetches them through our existing project file route.
   const customFontFaces = (customFonts || []).map((f) => `@font-face { font-family: '${f.name.replace(/'/g, "")}'; src: url('${baseUrl}/api/video?id=${projectId}&type=file&filename=${encodeURIComponent(f.filename)}'); font-display: swap; }`).join("\n");
+
+  // ───── لوقو + ألوان + إفكتات (إصلاح فجوة الرندر — كانت معاينة فقط) ─────
+  // نفس صيغ VideoPlayer.jsx حرفياً (القاعدة الذهبية: المعاينة == الرندر).
+  const cs = colorSettings || {};
+  const fx = effectsSettings || {};
+  // فلتر الألوان يُطبَّق على #cut نفسه (مثل المعاينة: على فيديو المتحدث فقط،
+  // لا على لقطات البي رول/الكابشن — كل طبقة فوقه مستقلة).
+  const cutFilter = [
+    (cs.brightness ?? 100) !== 100 && `brightness(${(cs.brightness ?? 100) / 100})`,
+    (cs.contrast ?? 100) !== 100 && `contrast(${(cs.contrast ?? 100) / 100})`,
+    (cs.saturation ?? 100) !== 100 && `saturate(${(cs.saturation ?? 100) / 100})`,
+    (cs.temperature ?? 0) !== 0 && `hue-rotate(${(cs.temperature ?? 0) * 0.6}deg)`,
+    (cs.tint ?? 0) !== 0 && `hue-rotate(${(cs.tint ?? 0) * -0.3}deg)`,
+    (cs.vibrance ?? 100) !== 100 && `saturate(${((cs.vibrance ?? 100) / 100) * 0.5 + 0.5})`,
+    (cs.blur ?? 0) > 0 && `blur(${cs.blur * 0.3}px)`,
+  ].filter(Boolean).join(" ");
+  const cutFilterStyle = cutFilter ? `filter:${cutFilter};` : "";
+
+  const effectsBlocks = [];
+  const effectsAnims = [];
+  const fullWin = `data-start="0" data-duration="${totalSec.toFixed(3)}"`;
+
+  // بلور الخلفية: backdrop-filter لا يُرندر بثبات في HF (نفس درس cut-edge) —
+  // نسخة مكررة من cut.mp4 مبلورة وممسوكة بقناع يكشف الأطراف فقط، فوق #cut
+  // وتحت كل الطبقات. نفس قناع المعاينة (منطقة واضحة بالمنتصف).
+  if (fx.bgBlur) {
+    const clear = fx.clearZoneSize || 60;
+    const blurMask = `radial-gradient(ellipse ${clear}% ${clear + 15}% at 50% 40%, transparent 70%, black 100%)`;
+    effectsBlocks.push(`<video id="fx-bgblur" class="clip" ${fullWin} data-track-index="6" muted playsinline src="${baseUrl}/api/video?id=${projectId}&type=file&filename=cut.mp4" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:2;pointer-events:none;filter:blur(${fx.blurAmount || 8}px) ${cutFilter};-webkit-mask-image:${blurMask};mask-image:${blurMask};"></video>`);
+  }
+  // تدرّج الخلفية (PNG بألفا فوق الفيديو) — نفس ترتيب المعاينة z2.
+  if (backgroundOverlay?.enabled && backgroundOverlay.gradientId) {
+    effectsBlocks.push(`<img id="fx-bg" class="clip" ${fullWin} data-track-index="7" src="${baseUrl}/backgrounds/${encodeURIComponent(backgroundOverlay.gradientId)}.png" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:2;pointer-events:none;" />`);
+  }
+  // فينيت + جرين — نفس قيم المعاينة (vignette/100 و grain/200).
+  const vignetteOpacity = (cs.vignette ?? 0) / 100;
+  if (vignetteOpacity > 0) {
+    effectsBlocks.push(`<div id="fx-vignette" class="clip" ${fullWin} data-track-index="8" style="position:absolute;inset:0;z-index:3;pointer-events:none;background:radial-gradient(ellipse at center, transparent 40%, rgba(0,0,0,${vignetteOpacity.toFixed(3)}) 100%);"></div>`);
+  }
+  const grainOpacity = (cs.grain ?? 0) / 200;
+  if (grainOpacity > 0) {
+    effectsBlocks.push(`<div id="fx-grain" class="clip fx-grain" ${fullWin} data-track-index="8" style="position:absolute;inset:0;z-index:3;pointer-events:none;opacity:${grainOpacity.toFixed(3)};mix-blend-mode:overlay;"></div>`);
+  }
+  // Auto Zoom: تكبير متناوب كل zoomSpeed ثانية (موجة مربعة بانتقال 0.5ث) —
+  // نفس قاعدة المعاينة Math.floor(t/speed)%2===0 → intensity. يُطبّق على #cut.
+  if (fx.autoZoom) {
+    const speed = Math.max(0.5, fx.zoomSpeed || 3);
+    const intensity = fx.zoomIntensity || 1.2;
+    effectsAnims.push(`tl.set("#cut", { scale: ${intensity}, transformOrigin: "center 35%" }, 0);`);
+    for (let k = 1; k * speed < totalSec; k++) {
+      const target = k % 2 === 0 ? intensity : 1;
+      effectsAnims.push(`tl.to("#cut", { scale: ${target}, duration: 0.5, ease: "power1.out" }, ${(k * speed).toFixed(3)});`);
+    }
+  }
+  // اللوقو — أعلى الطبقات (مثل المعاينة z12 فوق الكابشن). روابط blob: محلية
+  // للمتصفح ولا يمكن للرندر جلبها — تُتجاهل (المعاينة تحذر المستخدم أصلاً).
+  let logoBlock = "";
+  if (logoUrl && !String(logoUrl).startsWith("blob:")) {
+    const src = /^https?:/.test(logoUrl) ? logoUrl : `${baseUrl}${logoUrl}`;
+    const pos = logoPosition === "top-right" ? "top:14px;right:14px;" : "top:14px;left:14px;";
+    logoBlock = `<img id="logo" class="clip" ${fullWin} data-track-index="9" src="${src}" alt="" style="position:absolute;${pos}width:8%;max-width:120px;height:auto;opacity:0.85;z-index:28;pointer-events:none;" />`;
+  }
 
   // ───── Motion clips ─────
   const motionBlocks = motionsPlan
@@ -464,13 +526,17 @@ function buildMasterHtml({ projectId, totalSec, videoInfo, motionsPlan, brollsPl
      vanish, hiding every caption and headline in the rendered output. */
   #root { position: absolute; inset: 0; width: ${W}px; height: ${H}px; }
   .clip { will-change: opacity, transform; }
+  /* جرين الفيلم — نفس SVG noise المعاينة (VideoPlayer.jsx) حرفياً. */
+  .fx-grain { background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.65' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"); }
 </style>
 </head>
 <body>
 <div id="root" data-composition-id="main" data-start="0" data-duration="${totalSec.toFixed(3)}" data-width="${W}" data-height="${H}">
   <video id="cut" data-start="0" data-duration="${totalSec.toFixed(3)}" data-track-index="0"
          src="${baseUrl}/api/video?id=${projectId}&type=file&filename=cut.mp4"
-         style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:0;transform-origin:center center;"></video>
+         style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:0;transform-origin:center center;${cutFilterStyle}"></video>
+
+${effectsBlocks.join("\n")}
 
 ${brollLayerBlock}
 
@@ -495,6 +561,8 @@ ${(icons || []).map((ic, i) => {
 
 ${headlineBlock}
 
+${logoBlock}
+
 ${sfxBlocks}
 </div>
 <script>
@@ -504,6 +572,7 @@ ${sfxBlocks}
   // absolute data-start so the animation lines up with when HF reveals it.
   const tl = gsap.timeline({ paused: true });
   ${captionAnims.join("\n  ")}
+  ${effectsAnims.join("\n  ")}
   ${splitShiftAnims}
   ${kineticHandoffAnims}
 
@@ -565,6 +634,11 @@ export async function POST(request) {
       headlineYPosition = 0,
       headlineXPosition = 0,
       headlineScale = 1,
+      logoUrl = null,
+      logoPosition = "top-left",
+      colorSettings = null,
+      effectsSettings = null,
+      backgroundOverlay = null,
     } = await request.json();
     if (!projectId) {
       return NextResponse.json({ error: "projectId مطلوب" }, { status: 400 });
@@ -643,6 +717,7 @@ export async function POST(request) {
       fontId, customFonts, captionStyle, hookStyle,
       headlineYPosition, headlineXPosition, headlineScale,
       icons, noHook, allSplit,
+      logoUrl, logoPosition, colorSettings, effectsSettings, backgroundOverlay,
     });
     await writeFile(indexPath, html, "utf-8");
     // طبقة البي رول الموحّدة — نفس buildLayerParts الذي يخدم معاينة المحرر،

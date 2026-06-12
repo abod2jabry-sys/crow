@@ -2552,7 +2552,10 @@ export async function POST(request) {
         const r = await fetch(`${fwdBase}/api/project/render-hyperframes`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ projectId, captionStyle, hookStyle, headlineStyle, fontId, headlineYPosition, headlineXPosition, headlineScale }),
+          // إصلاح فجوة الرندر: اللوقو + الألوان + الإفكتات كانت تصل هنا من
+          // العميل ثم تُسقَط — نمررها للرندر حتى تظهر بالفيديو النهائي
+          // مثل المعاينة (القاعدة الذهبية: المعاينة == الرندر).
+          body: JSON.stringify({ projectId, captionStyle, hookStyle, headlineStyle, fontId, headlineYPosition, headlineXPosition, headlineScale, logoUrl, logoPosition, colorSettings, effectsSettings, backgroundOverlay }),
         }).then(r => r.json()).catch(e => ({ error: e.message }));
         if (r?.error) {
           return NextResponse.json({ error: "فشل التصدير: " + r.error }, { status: 500 });

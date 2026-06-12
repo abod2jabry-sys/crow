@@ -117,6 +117,54 @@ function AIChatPanel({ projectId, aiCommand, setAiCommand, aiProcessing, aiMessa
     setAttachments(prev => [...prev, ...next]);
   };
 
+  // طلب المستخدم: الرفع ما يكون بمكان مخصص — السحب والإفلات يشتغل على لوحة
+  // الشات **كلها** + زر ➕ دائم جنب مربع الكتابة. dragDepth يمنع وميض
+  // المؤشر عند المرور فوق العناصر الداخلية (dragleave يطلق لكل عنصر).
+  const [dragActive, setDragActive] = useState(false);
+  const dragDepthRef = useRef(0);
+  const onPanelDragOver = (e) => { e.preventDefault(); };
+  const onPanelDragEnter = (e) => {
+    e.preventDefault();
+    dragDepthRef.current++;
+    setDragActive(true);
+  };
+  const onPanelDragLeave = () => {
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) setDragActive(false);
+  };
+  const onPanelDrop = (e) => {
+    e.preventDefault();
+    dragDepthRef.current = 0;
+    setDragActive(false);
+    // 1. ملفات من سطح المكتب (صور/فيديو) → مرفقات تُرفع مع الرسالة القادمة.
+    const files = e.dataTransfer?.files;
+    if (files && files.length > 0) {
+      const media = Array.from(files).filter(f => f.type.startsWith("image/") || f.type.startsWith("video/"));
+      if (media.length > 0) {
+        addAttachments(media);
+        inputRef.current?.focus();
+        return;
+      }
+    }
+    // 2. سحب مقطع من التايم لاين (السلوك الموجود).
+    try {
+      const dataStr = e.dataTransfer.getData("application/json");
+      if (dataStr) {
+        const data = JSON.parse(dataStr);
+        if (data.type === "timeline-segment" && data.text) {
+          setSelectedClipCtx({
+            id: data.id || `seg-${Date.now()}`,
+            text: data.text,
+            start: data.start,
+            end: data.end,
+            kind: data.clipKind || "segment",
+          });
+          inputRef.current?.focus();
+        }
+      }
+    } catch (err) {}
+  };
+
   const removeAttachment = (id) => {
     setAttachments(prev => {
       const target = prev.find(a => a.id === id);
@@ -396,7 +444,27 @@ function AIChatPanel({ projectId, aiCommand, setAiCommand, aiProcessing, aiMessa
   };
 
   return (
-    <div className="ai-chat-panel">
+    <div
+      className="ai-chat-panel"
+      style={{ position: "relative" }}
+      onDragOver={onPanelDragOver}
+      onDragEnter={onPanelDragEnter}
+      onDragLeave={onPanelDragLeave}
+      onDrop={onPanelDrop}
+    >
+      {/* مؤشر الإفلات — يغطي اللوحة كلها أثناء السحب */}
+      {dragActive && (
+        <div style={{
+          position: "absolute", inset: 6, zIndex: 50, pointerEvents: "none",
+          border: "2px dashed var(--accent, #7c3aed)", borderRadius: 12,
+          background: "rgba(124,58,237,0.08)",
+          display: "flex", alignItems: "center", justifyContent: "center",
+        }}>
+          <div style={{ fontSize: 13, fontWeight: 800, color: "var(--accent, #a78bfa)", background: "rgba(0,0,0,0.55)", padding: "8px 16px", borderRadius: 999 }}>
+            📤 أفلت الصورة/الفيديو هنا
+          </div>
+        </div>
+      )}
       {/* Messages */}
       <div className="ai-chat-messages">
         {aiMessages.length === 0 && !streamingText && (
@@ -481,50 +549,10 @@ function AIChatPanel({ projectId, aiCommand, setAiCommand, aiProcessing, aiMessa
         <div ref={messagesEndRef} />
       </div>
 
-      {/* Input */}
+      {/* Input — السحب والإفلات صار على لوحة الشات كلها (الجذر فوق)، مو هنا فقط. */}
       <div
         className="ai-chat-input-area"
         style={{ position: "relative" }}
-        onDragOver={(e) => {
-          e.preventDefault();
-          e.currentTarget.classList.add("drag-over");
-        }}
-        onDragLeave={(e) => {
-          e.currentTarget.classList.remove("drag-over");
-        }}
-        onDrop={async (e) => {
-          e.preventDefault();
-          e.currentTarget.classList.remove("drag-over");
-
-          // 1. Handle file drops (multiple images / videos from desktop)
-          const files = e.dataTransfer?.files;
-          if (files && files.length > 0) {
-            const media = Array.from(files).filter(f => f.type.startsWith("image/") || f.type.startsWith("video/"));
-            if (media.length > 0) {
-              addAttachments(media);
-              inputRef.current?.focus();
-              return;
-            }
-          }
-
-          // 2. Handle timeline-segment drops (existing behavior)
-          try {
-            const dataStr = e.dataTransfer.getData("application/json");
-            if (dataStr) {
-              const data = JSON.parse(dataStr);
-              if (data.type === "timeline-segment" && data.text) {
-                setSelectedClipCtx({
-                  id: data.id || `seg-${Date.now()}`,
-                  text: data.text,
-                  start: data.start,
-                  end: data.end,
-                  kind: data.clipKind || "segment",
-                });
-                inputRef.current?.focus();
-              }
-            }
-          } catch(err) {}
-        }}
       >
         {/* Selected clip card — appears when user clicks/drops a clip into chat */}
         {selectedClipCtx && (
@@ -653,6 +681,21 @@ function AIChatPanel({ projectId, aiCommand, setAiCommand, aiProcessing, aiMessa
           className="ai-chat-input"
           dir="rtl"
         />
+        {/* زر ➕ دائم لرفع صورة/فيديو (طلب المستخدم: خيار ثاني غير السحب). */}
+        <label
+          className="ai-chat-mic"
+          title="أرفق صورة أو فيديو"
+          style={{ cursor: "pointer", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+        >
+          <span style={{ fontSize: 18, lineHeight: 1, fontWeight: 700 }}>＋</span>
+          <input
+            type="file"
+            accept="image/*,video/*"
+            multiple
+            style={{ display: "none" }}
+            onChange={(e) => { addAttachments(e.target.files); e.target.value = ""; inputRef.current?.focus(); }}
+          />
+        </label>
         {/* ف١٦: رجوع زر تسجيل الفويس في صف الإدخال. */}
         <button
           onClick={isRecording ? stopRecording : startRecording}
