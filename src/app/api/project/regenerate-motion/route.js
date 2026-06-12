@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
-import { readFile, writeFile } from "fs/promises";
+import { readFile } from "fs/promises";
 import { join } from "path";
 import { existsSync } from "fs";
 import { selectMotionForText } from "@/lib/motion-selector";
+import { withProjectLock, writeJsonAtomic } from "@/lib/project-lock";
 
 export const dynamic = "force-dynamic";
 
@@ -22,7 +23,13 @@ export async function POST(request) {
       return NextResponse.json({ error: "ملف الموشن غير موجود" }, { status: 404 });
     }
 
-    const motionCodes = JSON.parse(await readFile(motionPath, "utf-8"));
+    // قراءة آمنة: ملف تالف يرجع خطأ مفهوم بدل انهيار خام.
+    let motionCodes;
+    try {
+      motionCodes = JSON.parse(await readFile(motionPath, "utf-8"));
+    } catch (e) {
+      return NextResponse.json({ error: "تعذّر قراءة motion_codes.json: " + e.message }, { status: 500 });
+    }
     if (motionIndex < 0 || motionIndex >= motionCodes.length) {
       return NextResponse.json({ error: "index خارج النطاق" }, { status: 400 });
     }
@@ -45,8 +52,13 @@ export async function POST(request) {
     // Remotion renders a big banner in the caption's place instead. Delete this
     // motion_codes entry outright.
     if (selected?.skipMotion || selected?.pattern === null) {
-      motionCodes.splice(motionIndex, 1);
-      await writeFile(motionPath, JSON.stringify(motionCodes, null, 2));
+      // إصلاح السباق: الحذف تحت قفل المشروع وبكتابة ذرّية.
+      await withProjectLock(projectId, async () => {
+        let fresh = motionCodes;
+        try { fresh = JSON.parse(await readFile(motionPath, "utf-8")); } catch {}
+        if (motionIndex < fresh.length) fresh.splice(motionIndex, 1);
+        await writeJsonAtomic(motionPath, fresh);
+      });
       return NextResponse.json({
         success: true,
         deleted: true,
@@ -102,7 +114,16 @@ export async function POST(request) {
     delete motion.htmlPath;
     delete motion.htmlGeneratedAt;
 
-    await writeFile(motionPath, JSON.stringify(motionCodes, null, 2));
+    // إصلاح السباق: نداء تحسين AI أعلاه يأخذ ثواني — نعيد القراءة داخل القفل
+    // ونطبّق التعديل على النسخة الطازجة ثم نكتب ذرّياً.
+    await withProjectLock(projectId, async () => {
+      let fresh = motionCodes;
+      try { fresh = JSON.parse(await readFile(motionPath, "utf-8")); } catch {}
+      if (motionIndex < fresh.length) {
+        fresh[motionIndex] = { ...motion };
+      }
+      await writeJsonAtomic(motionPath, fresh);
+    });
     return NextResponse.json({
       success: true,
       motion: motionCodes[motionIndex],

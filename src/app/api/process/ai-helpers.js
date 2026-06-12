@@ -3,6 +3,7 @@ import { writeFile, readFile } from "fs/promises";
 import { createWriteStream } from "fs";
 import { pipeline } from "stream/promises";
 import { claudeChat, claudeVision } from "@/lib/claude";
+import { withProjectLock, writeJsonAtomic } from "@/lib/project-lock";
 
 // Thin back-compat wrapper. Migrated from OpenRouter → direct Anthropic in the
 // claude.js helper. Existing callers still pass `apiKey` but we ignore it and
@@ -127,7 +128,7 @@ export async function suggestHeadline(projectId, segments) {
 
   const headlines = await callClaude(apiKey, prompt, true);
   const result = Array.isArray(headlines) ? headlines : [headlines];
-  await writeFile(join(projectDir, "headlines.json"), JSON.stringify(result, null, 2));
+  await writeJsonAtomic(join(projectDir, "headlines.json"), result);
   return result;
 }
 
@@ -1103,21 +1104,20 @@ JSON only, exactly:
 }
 
 // بند ٣: سجل Pexels المستهلَك عبر المشروع كله — يُقرأ ويُحترم في كل جلب
-// (مو batch-only)، ويُكتب في meta.json. الكتابة مُسلسَلة لتفادي سباق
-// read-modify-write بين الجلبات المتوازية في نفس العملية.
-let __usedIdsWriteChain = Promise.resolve();
+// (مو batch-only)، ويُكتب في meta.json تحت **قفل المشروع نفسه** الذي تستخدمه
+// بقية كتّاب meta (update-headline/update-timeline) + كتابة ذرّية — فلا
+// يضيع هدلاين كتبه route آخر أثناء الجلبات المتوازية.
 function persistUsedPexelsId(projectId, videoId) {
-  __usedIdsWriteChain = __usedIdsWriteChain.then(async () => {
+  return withProjectLock(projectId, async () => {
     try {
       const metaPath = join(process.cwd(), "projects", projectId, "meta.json");
       const meta = JSON.parse(await readFile(metaPath, "utf-8"));
       const used = Array.isArray(meta.usedPexelsIds) ? meta.usedPexelsIds : [];
       if (!used.includes(videoId)) used.push(videoId);
       meta.usedPexelsIds = used.slice(-500);
-      await writeFile(metaPath, JSON.stringify(meta, null, 2));
+      await writeJsonAtomic(metaPath, meta);
     } catch {}
-  }).catch(() => {});
-  return __usedIdsWriteChain;
+  });
 }
 
 // === Fetch B-Roll from Pexels (المرحلة 13) ===

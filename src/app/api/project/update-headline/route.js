@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
-import { readFile, writeFile } from "fs/promises";
+import { readFile } from "fs/promises";
 import { join } from "path";
 import { suggestHeadline } from "../../process/ai-helpers";
+import { withProjectLock, writeJsonAtomic } from "@/lib/project-lock";
 
 export const dynamic = "force-dynamic";
 
@@ -11,6 +12,10 @@ export async function POST(request) {
     if (!projectId) return NextResponse.json({ error: "projectId مطلوب" }, { status: 400 });
 
     const projectDir = join(process.cwd(), "projects", projectId);
+
+    // إصلاح السباق: meta.json يكتبه أيضاً update-timeline وusedPexelsIds —
+    // كل تعديلات هذا الـ route تحت قفل المشروع وبكتابة ذرّية.
+    return await withProjectLock(projectId, async () => {
 
     // بند ٤: تفعيل الهوك on-demand لمشاريع split/broll-only — يولّد هدلاين عبر
     // suggestHeadline (يكتب headlines.json بنفسه) ويرفع علم meta.hookEnabled،
@@ -28,7 +33,7 @@ export async function POST(request) {
       } else {
         meta.hookEnabled = false;
       }
-      await writeFile(join(projectDir, "meta.json"), JSON.stringify(meta, null, 2));
+      await writeJsonAtomic(join(projectDir, "meta.json"), meta);
       return NextResponse.json({ success: true, hookEnabled: !!enableHook, headlines: hl });
     }
 
@@ -36,16 +41,17 @@ export async function POST(request) {
     let headlines = [];
     try { headlines = JSON.parse(await readFile(join(projectDir, "headlines.json"), "utf-8")); } catch(e) {}
     headlines[0] = headline || "";
-    await writeFile(join(projectDir, "headlines.json"), JSON.stringify(headlines, null, 2));
+    await writeJsonAtomic(join(projectDir, "headlines.json"), headlines);
 
     // Update meta
     try {
       const meta = JSON.parse(await readFile(join(projectDir, "meta.json"), "utf-8"));
       meta.headlines = headlines;
-      await writeFile(join(projectDir, "meta.json"), JSON.stringify(meta, null, 2));
+      await writeJsonAtomic(join(projectDir, "meta.json"), meta);
     } catch(e) {}
 
     return NextResponse.json({ success: true, headline: headlines[0] });
+    }); // نهاية withProjectLock
   } catch (err) {
     return NextResponse.json({ error: err.message }, { status: 500 });
   }

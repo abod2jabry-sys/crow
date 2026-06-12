@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { writeFile, readFile } from "fs/promises";
 import { join } from "path";
+import { withProjectLock, writeJsonAtomic } from "@/lib/project-lock";
 import { createWriteStream, existsSync } from "fs";
 import { pipeline } from "stream/promises";
 import { exec } from "child_process";
@@ -83,11 +84,16 @@ export async function POST(request) {
         aiGenerated: true,
         pending: true, // marker that broll generation is in progress
       };
-      motionCodes.push(newMotion);
-      motionIndex = motionCodes.length - 1;
+      // إصلاح السباق: الإضافة تحت قفل المشروع على نسخة طازجة + كتابة ذرّية.
+      await withProjectLock(projectId, async () => {
+        let fresh = motionCodes;
+        try { fresh = JSON.parse(await readFile(motionPath, "utf-8")); } catch {}
+        fresh.push(newMotion);
+        motionCodes = fresh;
+        motionIndex = fresh.length - 1;
+        await writeJsonAtomic(motionPath, fresh);
+      });
       motion = newMotion;
-      // Save immediately so the placeholder shows in the timeline
-      await writeFile(motionPath, JSON.stringify(motionCodes, null, 2));
     }
 
     if (!motion) return NextResponse.json({ error: "motion not found and no description provided" }, { status: 404 });
@@ -215,17 +221,26 @@ export async function POST(request) {
     // Cleanup raw file
     try { require('fs').unlinkSync(rawPath); } catch(e) {}
 
-    // Update motion_codes
-    motionCodes[motionIndex] = {
-      ...motion,
-      type: "broll",
-      filename: filename,
-      thumbnail: null,
-      brollKeywords: "",
-      motionDescription: motion.motionDescription || "AI generated B-Roll",
-      aiGenerated: true,
-    };
-    await writeFile(motionPath, JSON.stringify(motionCodes, null, 2));
+    // إصلاح السباق: التوليد أعلاه يستغرق دقائق (polling) وقد كُتب
+    // motion_codes مرات كثيرة خلالها — الكتابة بالنسخة القديمة كانت تمسح
+    // كل ما صار أثناء الانتظار. نعيد القراءة داخل القفل ونعدّل الطازجة فقط.
+    await withProjectLock(projectId, async () => {
+      let fresh = motionCodes;
+      try { fresh = JSON.parse(await readFile(motionPath, "utf-8")); } catch {}
+      if (motionIndex < fresh.length) {
+        fresh[motionIndex] = {
+          ...fresh[motionIndex],
+          type: "broll",
+          filename: filename,
+          thumbnail: null,
+          brollKeywords: "",
+          motionDescription: fresh[motionIndex]?.motionDescription || motion.motionDescription || "AI generated B-Roll",
+          aiGenerated: true,
+          pending: false,
+        };
+      }
+      await writeJsonAtomic(motionPath, fresh);
+    });
 
     return NextResponse.json({ success: true, filename, videoUrl });
   } catch (err) {

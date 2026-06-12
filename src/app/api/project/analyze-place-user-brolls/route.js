@@ -5,6 +5,7 @@ import { existsSync } from "fs";
 import { exec as execCb } from "child_process";
 import { promisify } from "util";
 import ffmpegStatic from "ffmpeg-static";
+import { withProjectLock, writeJsonAtomic } from "@/lib/project-lock";
 
 const exec = promisify(execCb);
 const runCmd = (cmd) => exec(cmd, { maxBuffer: 50 * 1024 * 1024 });
@@ -271,8 +272,11 @@ export async function POST(request) {
       if (entry) entry.placed = true;
     }
 
-    await writeFile(motionPath, JSON.stringify(motionCodes, null, 2));
-    await writeFile(metaPath, JSON.stringify(meta, null, 2));
+    // إصلاح السباق: الكتابتان تحت قفل المشروع وبكتابة ذرّية.
+    await withProjectLock(projectId, async () => {
+      await writeJsonAtomic(motionPath, motionCodes);
+      await writeJsonAtomic(metaPath, meta);
+    });
 
     return NextResponse.json({
       success: true,

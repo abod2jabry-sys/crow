@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { writeFile, readFile } from "fs/promises";
 import { join } from "path";
+import { withProjectLock, writeJsonAtomic } from "@/lib/project-lock";
 
 function buildFinalSegments(decisions, silences) {
     const finalSegments = [];
@@ -111,6 +112,10 @@ export async function POST(request) {
             return NextResponse.json({ error: "Missing parameters" }, { status: 400 });
         }
 
+        // إصلاح السباق: الحفظ التلقائي يكتب ٥ ملفات ويمكن أن يتزامن مع
+        // replace-broll/update-broll/regenerate-motion — نسلسل كل الجسم تحت
+        // قفل المشروع ونكتب ذرّياً (نفس نمط build-motion-template).
+        return await withProjectLock(String(projectId), async () => {
         const projectDir = join(process.cwd(), "projects", String(projectId));
         const meta = JSON.parse(await readFile(join(projectDir, "meta.json"), "utf-8"));
         const videoInfo = JSON.parse(await readFile(join(projectDir, "video_info.json"), "utf-8"));
@@ -124,9 +129,9 @@ export async function POST(request) {
         const anchoredDecisions = anchorSegmentsToWords(decisions, speechBlocks);
 
         // 1. Save anchored decisions & silences (always — fast)
-        await writeFile(join(projectDir, "segments_decision.json"), JSON.stringify(anchoredDecisions, null, 2));
+        await writeJsonAtomic(join(projectDir, "segments_decision.json"), anchoredDecisions);
         if (silences) {
-            await writeFile(join(projectDir, "silences.json"), JSON.stringify(silences, null, 2));
+            await writeJsonAtomic(join(projectDir, "silences.json"), silences);
         }
 
         // Load old final_segments and motion_codes BEFORE rebuilding
@@ -155,7 +160,7 @@ export async function POST(request) {
           },
         };
 
-        await writeFile(join(projectDir, "final_segments.json"), JSON.stringify(segmentData, null, 2));
+        await writeJsonAtomic(join(projectDir, "final_segments.json"), segmentData);
 
         // Remap motion segmentIndex using originalStartTime (more reliable than index)
         if (motionCodes.length > 0 && segmentMeta.length > 0) {
@@ -178,7 +183,7 @@ export async function POST(request) {
 
                 return { ...mc, segmentIndex: bestIdx, originalStartTime: origTime };
             });
-            await writeFile(join(projectDir, "motion_codes.json"), JSON.stringify(updatedCodes, null, 2));
+            await writeJsonAtomic(join(projectDir, "motion_codes.json"), updatedCodes);
         }
 
         // 3. Build Captions (always — fast) — from the anchored decisions so
@@ -211,12 +216,13 @@ export async function POST(request) {
                 outputTime += duration;
             }
         }
-        await writeFile(join(projectDir, "captions.json"), JSON.stringify(captions, null, 2));
+        await writeJsonAtomic(join(projectDir, "captions.json"), captions);
 
         // Save metadata and return — preview is now rendered in the browser via segment-skip
         meta.updatedAt = Date.now();
-        await writeFile(join(projectDir, "meta.json"), JSON.stringify(meta, null, 2));
+        await writeJsonAtomic(join(projectDir, "meta.json"), meta);
         return NextResponse.json({ success: true, saved: true, newDuration: totalNewDuration });
+        }); // نهاية withProjectLock
 
     } catch (error) {
         console.error("Timeline Update Error:", error);

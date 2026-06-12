@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
-import { readFile, writeFile } from "fs/promises";
+import { readFile } from "fs/promises";
 import { join } from "path";
 import { fetchPexelsBroll, translateToEnglish } from "../../process/ai-helpers";
+import { withProjectLock, writeJsonAtomic } from "@/lib/project-lock";
 
 export async function POST(request) {
   try {
@@ -12,7 +13,13 @@ export async function POST(request) {
     }
 
     const projectDir = join(process.cwd(), "projects", projectId);
-    const motionCodes = JSON.parse(await readFile(join(projectDir, "motion_codes.json"), "utf-8"));
+    // قراءة آمنة: ملف تالف/مفقود يرجع خطأ مفهوم بدل انهيار 500 خام.
+    let motionCodes;
+    try {
+      motionCodes = JSON.parse(await readFile(join(projectDir, "motion_codes.json"), "utf-8"));
+    } catch (e) {
+      return NextResponse.json({ error: "تعذّر قراءة motion_codes.json: " + e.message }, { status: 500 });
+    }
 
     // بند ٢: الاستبدال يشمل لقطات السبلت أيضاً (مو البي رول الكامل فقط).
     const targetType = motionCodes[motionIndex]?.type;
@@ -51,15 +58,22 @@ export async function POST(request) {
       return NextResponse.json({ error: "لم يتم العثور على لقطة مناسبة. جرّب كلمات بحث مختلفة." }, { status: 404 });
     }
 
-    // Update the motion codes
-    motionCodes[motionIndex] = {
-      ...motionCodes[motionIndex],
-      filename: result.filename,
-      thumbnail: result.thumbnail,
-      brollKeywords: usedQuery,
-    };
-
-    await writeFile(join(projectDir, "motion_codes.json"), JSON.stringify(motionCodes, null, 2));
+    // إصلاح السباق: جلب Pexels يأخذ ثواني وقد يكتب الحفظ التلقائي
+    // motion_codes خلالها — نعيد القراءة داخل قفل المشروع ونعدّل النسخة
+    // الطازجة ثم نكتب ذرّياً، فلا نمسح تعديلات صارت أثناء الجلب.
+    await withProjectLock(projectId, async () => {
+      let fresh = motionCodes;
+      try { fresh = JSON.parse(await readFile(join(projectDir, "motion_codes.json"), "utf-8")); } catch {}
+      if (motionIndex < fresh.length) {
+        fresh[motionIndex] = {
+          ...fresh[motionIndex],
+          filename: result.filename,
+          thumbnail: result.thumbnail,
+          brollKeywords: usedQuery,
+        };
+      }
+      await writeJsonAtomic(join(projectDir, "motion_codes.json"), fresh);
+    });
 
     return NextResponse.json({ 
       success: true, 

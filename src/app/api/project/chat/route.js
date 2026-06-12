@@ -5,6 +5,7 @@ import { NextResponse } from "next/server";
 import { existsSync } from "fs";
 import { readFile, writeFile } from "fs/promises";
 import { join } from "path";
+import { writeJsonAtomic } from "@/lib/project-lock";
 
 function chatPath(projectId) {
   return join(process.cwd(), "projects", String(projectId), "chat.json");
@@ -30,7 +31,7 @@ export async function POST(request) {
     const projectDir = join(process.cwd(), "projects", String(projectId));
     if (!existsSync(projectDir)) return NextResponse.json({ error: "المشروع غير موجود" }, { status: 404 });
     const safe = Array.isArray(messages) ? messages.slice(-100) : [];
-    await writeFile(chatPath(projectId), JSON.stringify(safe, null, 2), "utf-8");
+    await writeJsonAtomic(chatPath(projectId), safe);
     return NextResponse.json({ success: true, count: safe.length });
   } catch (err) {
     return NextResponse.json({ error: err?.message || String(err) }, { status: 500 });

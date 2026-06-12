@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { writeFile, readFile, rename } from "fs/promises";
+import { withProjectLock } from "@/lib/project-lock";
 import { join } from "path";
 import { existsSync } from "fs";
 
@@ -29,6 +30,9 @@ export async function POST(request) {
       return NextResponse.json({ error: "ملف motion_codes غير موجود" }, { status: 404 });
     }
 
+    // إصلاح السباق: كل المسارات هنا read-modify-write على motion_codes —
+    // نسلسلها تحت قفل المشروع (الكتابة ذرّية أصلاً عبر atomicWriteJSON).
+    return await withProjectLock(projectId, async () => {
     // Bulk replace mode (used by AI to remove items)
     if (Array.isArray(newMotionCodes)) {
       await atomicWriteJSON(motionPath, newMotionCodes);
@@ -123,6 +127,7 @@ export async function POST(request) {
         segmentIndex: motionCodes[motionIndex].segmentIndex,
       }
     });
+    }); // نهاية withProjectLock
   } catch (err) {
     return NextResponse.json({ error: err.message }, { status: 500 });
   }
