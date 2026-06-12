@@ -1982,8 +1982,8 @@ export default function EditorPage({ params }) {
         />
       </div>
 
-      {/* AI Chat — always visible, right side */}
-      <div style={{ display: "flex", flexDirection: "column", width: "280px", minWidth: "240px", borderRight: "1px solid var(--border)", background: "var(--bg-secondary)", overflow: "hidden", flexShrink: 0 }}>
+      {/* AI Chat — always visible, right side (طلب المستخدم: أعرض) */}
+      <div style={{ display: "flex", flexDirection: "column", width: "370px", minWidth: "320px", borderRight: "1px solid var(--border)", background: "var(--bg-secondary)", overflow: "hidden", flexShrink: 0 }}>
         <div style={{ padding: "8px 12px", borderBottom: "1px solid var(--border)", display: "flex", alignItems: "center", gap: "6px" }}>
           <span style={{ fontWeight: 700, fontSize: "13px" }}>⚡ مساعد AI</span>
         </div>

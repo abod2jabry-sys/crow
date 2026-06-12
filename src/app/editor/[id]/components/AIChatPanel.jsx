@@ -628,27 +628,9 @@ function AIChatPanel({ projectId, aiCommand, setAiCommand, aiProcessing, aiMessa
           </div>
         )}
 
-        {/* ف١٦: دائرة الاقتراحات تطفو فوق مستطيل الشات (منفصلة عنه). */}
-        <button
-          type="button"
-          onClick={() => setShowSuggestions((s) => !s)}
-          title="اقتراحات سريعة"
-          style={{
-            position: "absolute", top: -48, insetInlineStart: 10, zIndex: 6,
-            width: 38, height: 38, borderRadius: "50%", cursor: "pointer",
-            border: showSuggestions ? "1px solid var(--accent)" : "1px solid var(--border)",
-            background: showSuggestions ? "var(--accent)" : "var(--bg-secondary, #1a1a1c)",
-            color: showSuggestions ? "#000" : "var(--text-secondary)",
-            display: "flex", alignItems: "center", justifyContent: "center",
-            boxShadow: "0 2px 8px rgba(0,0,0,0.35)",
-          }}
-        >
-          <I.bulb width="18" height="18" />
-        </button>
-
-        {/* م٩: بوب-أوفر الاقتراحات (يفتحه زر الدائرة فوق). */}
+        {/* م٩: بوب-أوفر الاقتراحات (يفتحه زر اللمبة في صف الإدخال تحت). */}
         {showSuggestions && (
-          <div className="ai-chat-suggestions" style={{ marginBottom: 8 }}>
+          <div className="ai-chat-suggestions" style={{ flexBasis: "100%", margin: "8px 10px 0" }}>
             {CHAT_SUGGESTIONS.map(({ icon: Ic, text }, i) => (
               <button
                 key={i}
@@ -681,13 +663,13 @@ function AIChatPanel({ projectId, aiCommand, setAiCommand, aiProcessing, aiMessa
           className="ai-chat-input"
           dir="rtl"
         />
-        {/* زر ➕ دائم لرفع صورة/فيديو (طلب المستخدم: خيار ثاني غير السحب). */}
+        {/* زر ➕ لرفع صورة/فيديو — أيقونة شفافة بصف الإدخال (طلب المستخدم). */}
         <label
           className="ai-chat-mic"
           title="أرفق صورة أو فيديو"
-          style={{ cursor: "pointer", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+          style={{ cursor: "pointer" }}
         >
-          <span style={{ fontSize: 18, lineHeight: 1, fontWeight: 700 }}>＋</span>
+          <span style={{ fontSize: 19, lineHeight: 1, fontWeight: 700 }}>＋</span>
           <input
             type="file"
             accept="image/*,video/*"
@@ -696,6 +678,15 @@ function AIChatPanel({ projectId, aiCommand, setAiCommand, aiProcessing, aiMessa
             onChange={(e) => { addAttachments(e.target.files); e.target.value = ""; inputRef.current?.focus(); }}
           />
         </label>
+        {/* زر الاقتراحات — انتقل من الدائرة الطافية فوق الشات لصف الإدخال (طلب المستخدم). */}
+        <button
+          type="button"
+          onClick={() => setShowSuggestions((s) => !s)}
+          title="اقتراحات سريعة"
+          className={`ai-chat-mic ${showSuggestions ? "active" : ""}`}
+        >
+          <I.bulb width="17" height="17" />
+        </button>
         {/* ف١٦: رجوع زر تسجيل الفويس في صف الإدخال. */}
         <button
           onClick={isRecording ? stopRecording : startRecording}
