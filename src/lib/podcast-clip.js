@@ -6,7 +6,7 @@ import { unlink } from "fs/promises";
 import { join } from "path";
 import { exec } from "child_process";
 import { promisify } from "util";
-import { detectActiveSpeaker, computeCropWindow, buildCropXExpr, fmtTime } from "@/lib/podcast";
+import { detectActiveSpeaker, computeCropWindow, buildCropXExpr, fmtTime, probeDuration } from "@/lib/podcast";
 
 const execAsync = promisify(exec);
 const YTDLP = join(process.env.HOME || "", ".local", "bin", "yt-dlp");
@@ -34,19 +34,34 @@ export async function ensureRawSegment(pdir, meta, clip) {
   if (existsSync(rawSeg)) return rawSeg;
   const startSec = clip.startSec, endSec = clip.endSec, dur = +(endSec - startSec).toFixed(2);
   if (meta.type === "url") {
+    // ⚠️ ممنوع `--force-keyframes-at-cuts`: يجعل ffmpeg يطلب من يوتيوب بجلسة
+    // منفصلة فيرفضها (HTTP 403). بدونه يستخدم yt-dlp منزّله الأصلي (يمرّ).
+    // المقابل: يبدأ من أقرب keyframe قبل البداية فتزيد المدة — نقصّ الزيادة
+    // بدقة لاحقاً (الزيادة كلها بالبداية، والنهاية مضبوطة).
     const section = `*${fmtTime(startSec)}-${fmtTime(endSec)}`;
-    const tmpl = join(pdir, `seg_${clip.id}.%(ext)s`);
-    await run(
+    const overPath = join(pdir, `over_${clip.id}.mp4`);
+    if (existsSync(overPath)) await unlink(overPath).catch(() => {});
+    const base =
       `"${YTDLP}" --no-warnings --ffmpeg-location "${FFMPEG}" -N 8 ` +
-      `--download-sections "${section}" --force-keyframes-at-cuts ` +
+      `--download-sections "${section}" ` +
       `-f "bestvideo[height<=1080]+bestaudio/best[height<=1080]" ` +
-      `--recode-video mp4 -o "${tmpl}" "${meta.url}"`,
+      `--merge-output-format mp4 -o "${join(pdir, `over_${clip.id}.%(ext)s`)}"`;
+    try {
+      await run(`${base} "${meta.url}"`, { timeout: 1000 * 60 * 10 });
+    } catch (e1) {
+      // فشل (قد يحتاج تسجيل دخول/تقييد عمر) → أعد بكوكيز متصفح Chrome.
+      await run(`${base} --cookies-from-browser chrome "${meta.url}"`, { timeout: 1000 * 60 * 10 });
+    }
+    if (!existsSync(overPath)) throw new Error("فشل تحميل المقطع من يوتيوب");
+    // قصّ زيادة الـ keyframe في البداية بدقة: الزيادة = المدة المحمّلة − المطلوبة.
+    const D = await probeDuration(overPath);
+    const lead = Math.max(0, D - dur);
+    await run(
+      `"${FFMPEG}" -y -ss ${lead.toFixed(3)} -i "${overPath}" -t ${dur} ` +
+      `-c:v libx264 -preset fast -crf 18 -c:a aac -b:a 192k -movflags +faststart "${rawSeg}"`,
       { timeout: 1000 * 60 * 10 }
     );
-    if (!existsSync(rawSeg)) {
-      const alt = join(pdir, `seg_${clip.id}.mkv`);
-      if (existsSync(alt)) await run(`"${FFMPEG}" -y -i "${alt}" -c:v libx264 -c:a aac "${rawSeg}"`).catch(() => {});
-    }
+    await unlink(overPath).catch(() => {});
   } else {
     const src = meta.sourcePath;
     if (!src || !existsSync(src)) throw new Error("ملف المصدر غير موجود");
