@@ -35,12 +35,12 @@ export default function ClipReframePage({ params }) {
   const [mode, setMode] = useState("ai");
   const [playhead, setPlayhead] = useState(0);
 
-  const faces = (state?.faces || []).slice().sort((a, b) => a.centerX - b.centerX);
-  const faceIndexOf = (cx) => {
-    let bi = 0, bd = Infinity;
-    faces.forEach((f, i) => { const d = Math.abs(f.centerX - cx); if (d < bd) { bd = d; bi = i; } });
-    return bi;
-  };
+  // لونان ثابتان حسب الجهة (يسار/يمين) — يبقى لونين مهما تعددت مواضع المتحدث
+  // بين اللقطات (مع كتات الكاميرا). أبسط وأوضح.
+  const colorOf = (cx) => (cx < 0.5 ? FACE_COLORS[0] : FACE_COLORS[1]);
+  const sides = [];
+  if ((segments || []).some((s) => s.centerX < 0.5)) sides.push({ color: FACE_COLORS[0], label: "الأيسر" });
+  if ((segments || []).some((s) => s.centerX >= 0.5)) sides.push({ color: FACE_COLORS[1], label: "الأيمن" });
   const dur = state?.clipDuration || 0;
   const mainCX = state?.mainCenterX ?? 0.5;
   segsRef.current = segments;
@@ -132,19 +132,14 @@ export default function ClipReframePage({ params }) {
     window.addEventListener("pointerup", up);
   };
 
-  const cycleFace = (i) => {
-    if (faces.length < 2) return;
-    setSegments((segs) => {
-      const next = segs.map((s) => ({ ...s }));
-      const cur = faceIndexOf(next[i].centerX);
-      next[i].centerX = faces[(cur + 1) % faces.length].centerX;
-      const out = next;
-      setTimeout(() => persist(out), 0);
-      return out;
-    });
+  // نقر الخط الزمني → قفز بالفيديو لذلك الوقت (RTL-aware).
+  const seekBar = (e) => {
+    const bar = barRef.current, v = videoRef.current; if (!bar || !v) return;
+    const rect = bar.getBoundingClientRect();
+    let ratio = (e.clientX - rect.left) / rect.width;
+    if (getComputedStyle(bar).direction === "rtl") ratio = 1 - ratio;
+    v.currentTime = Math.max(0, Math.min(dur, ratio * dur));
   };
-
-  const seekTo = (t) => { const v = videoRef.current; if (v) v.currentTime = t; };
 
   const goEditor = async () => {
     setBusy("editor");
@@ -215,10 +210,10 @@ export default function ClipReframePage({ params }) {
         <div>
           {hasSwitch && (
             <div style={{ display: "flex", gap: "14px", marginBottom: "10px", flexWrap: "wrap" }}>
-              {faces.map((f, i) => (
+              {sides.map((sd, i) => (
                 <span key={i} style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", color: "var(--text-secondary)" }}>
-                  <span style={{ width: "12px", height: "12px", borderRadius: "3px", background: FACE_COLORS[i % FACE_COLORS.length] }} />
-                  المتحدث {i === 0 ? "الأيسر" : i === 1 ? "الأيمن" : `#${i + 1}`}
+                  <span style={{ width: "12px", height: "12px", borderRadius: "3px", background: sd.color }} />
+                  المتحدث {sd.label}
                 </span>
               ))}
             </div>
@@ -226,22 +221,22 @@ export default function ClipReframePage({ params }) {
 
           {hasSwitch ? (
             <>
-              <div ref={barRef} dir="rtl" style={{ position: "relative", height: "54px", borderRadius: "10px", overflow: "hidden", background: "var(--bg-tertiary)", userSelect: "none", touchAction: "none" }}>
+              {/* الخط الزمني: ألوان المتحدثين (عرض فقط) + مقابض سحب لنقاط التبديل
+                  + النقر يقفز بالفيديو. لا تبديل متحدث بالنقر (auto يحدّده). */}
+              <div ref={barRef} dir="rtl" onClick={seekBar} style={{ position: "relative", height: "54px", borderRadius: "10px", overflow: "hidden", background: "var(--bg-tertiary)", userSelect: "none", touchAction: "none", cursor: "pointer" }}>
                 {segments.map((s, i) => {
-                  const fi = faceIndexOf(s.centerX);
                   const leftPct = (s.start / dur) * 100, wPct = ((s.end - s.start) / dur) * 100;
                   return (
-                    <button key={i} onClick={() => cycleFace(i)} title="اضغط لتبديل المتحدث"
-                      style={{ position: "absolute", top: 0, bottom: 0, right: `${leftPct}%`, width: `${wPct}%`,
-                        background: FACE_COLORS[fi % FACE_COLORS.length], border: "none", cursor: "pointer",
-                        opacity: 0.88, color: "#fff", fontSize: "11px", fontWeight: 700 }}>
+                    <div key={i} style={{ position: "absolute", top: 0, bottom: 0, right: `${leftPct}%`, width: `${wPct}%`,
+                      background: colorOf(s.centerX), opacity: 0.9, pointerEvents: "none",
+                      display: "flex", alignItems: "center", justifyContent: "center", color: "#fff", fontSize: "11px", fontWeight: 700 }}>
                       {fmt(s.end - s.start)}
-                    </button>
+                    </div>
                   );
                 })}
                 {segments.slice(0, -1).map((s, i) => (
-                  <div key={`h${i}`} onPointerDown={onHandleDown(i)}
-                    style={{ position: "absolute", top: "-3px", bottom: "-3px", right: `calc(${(s.end / dur) * 100}% - 7px)`, width: "14px", cursor: "ew-resize", zIndex: 5, display: "flex", alignItems: "center", justifyContent: "center" }}>
+                  <div key={`h${i}`} onPointerDown={onHandleDown(i)} onClick={(e) => e.stopPropagation()}
+                    style={{ position: "absolute", top: "-3px", bottom: "-3px", right: `calc(${(s.end / dur) * 100}% - 8px)`, width: "16px", cursor: "ew-resize", zIndex: 5, display: "flex", alignItems: "center", justifyContent: "center" }}>
                     <div style={{ width: "4px", height: "100%", background: "#fff", borderRadius: "2px", boxShadow: "0 0 0 1px rgba(0,0,0,0.4)" }} />
                   </div>
                 ))}
@@ -251,7 +246,7 @@ export default function ClipReframePage({ params }) {
                 <span>0:00</span><span>{fmt(dur)}</span>
               </div>
               <p style={{ fontSize: "11.5px", color: "var(--text-tertiary)", marginTop: "8px", lineHeight: 1.6 }}>
-                💡 المعاينة فورية — السحب يغيّر متى يبدّل الكادر مباشرةً. التعديلات تُحفظ تلقائياً.
+                💡 التأطير تلقائي — اسحب الخط الأبيض يمين/يسار لتعديل متى يبدّل الكادر (فوري). النقر يقفز بالفيديو.
               </p>
             </>
           ) : (
