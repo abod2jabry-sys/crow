@@ -127,6 +127,20 @@ function ModePreview({ mode }) {
   );
 }
 
+// معاينة مصغّرة لكرت البودكاست — تحوّل أفقي (16:9) → طولي (9:16).
+function PodcastPreview() {
+  return (
+    <div style={{ position: "relative", width: "76px", height: "135px", flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center", borderRadius: "11px", overflow: "hidden", border: "1px solid rgba(255,255,255,0.14)", background: "linear-gradient(160deg,#3a2e12,#181206)", boxShadow: "0 8px 22px rgba(0,0,0,0.45)" }}>
+      {/* إطار أفقي صغير فوق */}
+      <div style={{ position: "absolute", top: "16%", left: "12%", right: "12%", height: "22%", borderRadius: "4px", background: "linear-gradient(150deg,#f59e0b,#b45309)", opacity: 0.5 }} />
+      {/* إطار طولي بارز يقصّ على الوجه */}
+      <div style={{ position: "absolute", top: "30%", bottom: "12%", left: "32%", right: "32%", borderRadius: "6px", background: "linear-gradient(160deg,#f59e0b,#92400e)", border: "1.5px solid #fde68a", boxShadow: "0 4px 12px rgba(245,158,11,0.5)" }} />
+      <span style={{ position: "absolute", top: "34%", fontSize: "13px" }}>🎙️</span>
+      <span style={{ position: "absolute", bottom: "16%", fontSize: "12px", color: "#fff", fontWeight: 800 }}>↓</span>
+    </div>
+  );
+}
+
 export default function ProjectsPage() {
   const [projects, setProjects] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -326,6 +340,29 @@ export default function ProjectsPage() {
               </Link>
             );
           })}
+
+          {/* مدخل ميزة البودكاست → شورتات (P1.6) */}
+          <Link
+            href="/podcast/upload"
+            style={{
+              display: "flex", gap: "14px", alignItems: "center",
+              padding: "16px", borderRadius: "16px", textDecoration: "none",
+              background: "var(--bg-secondary)", border: "1.5px solid #f59e0b33",
+              transition: "border-color 0.15s, transform 0.15s, box-shadow 0.15s",
+            }}
+            onMouseEnter={(e) => { e.currentTarget.style.borderColor = "#f59e0b"; e.currentTarget.style.transform = "translateY(-3px)"; e.currentTarget.style.boxShadow = "0 12px 30px #f59e0b26"; }}
+            onMouseLeave={(e) => { e.currentTarget.style.borderColor = "#f59e0b33"; e.currentTarget.style.transform = "translateY(0)"; e.currentTarget.style.boxShadow = "none"; }}
+          >
+            <PodcastPreview />
+            <div style={{ minWidth: 0 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "7px", marginBottom: "6px" }}>
+                <span style={{ width: "30px", height: "30px", borderRadius: "9px", background: "#f59e0b22", color: "#f59e0b", display: "inline-flex", alignItems: "center", justifyContent: "center", fontSize: "16px", flexShrink: 0 }}>🎙️</span>
+                <span style={{ fontSize: "16px", fontWeight: 800, color: "var(--text-primary)" }}>بودكاست → شورتات</span>
+              </div>
+              <div style={{ fontSize: "12px", color: "var(--text-secondary)", lineHeight: 1.6 }}>الصق رابط حلقة طويلة — نقترح أقوى ٥ مقاطع ونحوّلها طولية تلاحق المتكلم.</div>
+              <div style={{ marginTop: "10px", fontSize: "12.5px", fontWeight: 700, color: "#f59e0b" }}>+ ابدأ من بودكاست ←</div>
+            </div>
+          </Link>
         </div>
       </section>
 

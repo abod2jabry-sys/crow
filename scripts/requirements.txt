@@ -1,0 +1,5 @@
+# اعتمادات Python لميزة البودكاست (كشف الوجوه).
+# التثبيت: pip3 install -r scripts/requirements.txt
+# opencv-contrib-python يكفي وحده — Haar cascade مبني داخله (بلا تحميل نموذج).
+# يشتغل على CPU وعلى سيرفر Linux (هدف SaaS). لا نعتمد على mediapipe.
+opencv-contrib-python>=4.8
