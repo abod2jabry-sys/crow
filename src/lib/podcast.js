@@ -56,31 +56,77 @@ async function groqTranscribeFile(audioPath, { groqKey, language }) {
   return { text: (resp.text || "").trim(), segments };
 }
 
-// تفريغ كامل مع تقسيم تلقائي: لو المدة > CHUNK_SEC نقسّم الصوت بـ ffmpeg
-// (segment, copy) ونفرّغ كل جزء ونزيح الأوقات بـ index*CHUNK_SEC ثم ندمج.
+// تشغيل دوال غير متزامنة مع سقف تزامن (pool) — لتفريغ الأجزاء بالتوازي بلا
+// إغراق حد معدّل Groq.
+async function mapPool(items, limit, fn) {
+  const out = new Array(items.length);
+  let i = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (i < items.length) {
+      const idx = i++;
+      out[idx] = await fn(items[idx], idx);
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}
+
+// تفريغ جزء مع إعادة محاولة + backoff (يعالج 429/أخطاء عابرة من Groq).
+async function groqTranscribeWithRetry(path, opts, attempts = 3) {
+  let lastErr;
+  for (let a = 0; a < attempts; a++) {
+    try {
+      return await groqTranscribeFile(path, opts);
+    } catch (e) {
+      lastErr = e;
+      if (a < attempts - 1) await new Promise((r) => setTimeout(r, 3000 * (a + 1)));
+    }
+  }
+  throw lastErr;
+}
+
+const TRANSCRIBE_CONCURRENCY = 5; // أجزاء متوازية (توازن السرعة وحد المعدّل)
+
+// تفريغ كامل مع تقسيم تلقائي: لو المدة > CHUNK_SEC نقسّم الصوت ونفرّغ الأجزاء
+// **بالتوازي** (سقف TRANSCRIBE_CONCURRENCY) ونزيح الأوقات بـ index*CHUNK_SEC
+// ثم ندمج بالترتيب. التوازي يقصّ زمن التفريغ من ~مجموع الأجزاء إلى ~أبطأ موجة.
 export async function transcribeAudio(audioPath, { groqKey, language } = {}) {
   if (!groqKey) throw new Error("GROQ_API_KEY غير موجود");
   const dur = await probeDuration(audioPath);
   if (dur <= CHUNK_SEC + 5) {
     return groqTranscribeFile(audioPath, { groqKey, language });
   }
-  // تقسيم لمقاطع CHUNK_SEC ثانية (نسخ بلا إعادة ترميز — سريع للصوت).
+  // تقسيم لمقاطع CHUNK_SEC. الصوت أصلاً 16kHz مونو صغير (من مرحلة الجلب)،
+  // فنقسّم بـ -c copy (لحظي، بلا إعادة ترميز).
   const dir = dirname(audioPath);
   const pattern = join(dir, "chunk_%03d.m4a");
-  await run(`ffmpeg -y -i "${audioPath}" -f segment -segment_time ${CHUNK_SEC} -c:a aac -b:a 96k "${pattern}"`);
-  const allSegments = [];
-  let allText = [];
+  await run(`ffmpeg -y -i "${audioPath}" -f segment -segment_time ${CHUNK_SEC} -c copy "${pattern}"`);
+
+  // اجمع مسارات الأجزاء الموجودة.
+  const chunks = [];
   for (let i = 0; ; i++) {
     const chunkPath = join(dir, `chunk_${String(i).padStart(3, "0")}.m4a`);
-    try { await readFile(chunkPath); } catch { break; } // لا مزيد من الأجزاء
-    const offset = i * CHUNK_SEC;
+    try { await readFile(chunkPath); } catch { break; }
+    chunks.push({ path: chunkPath, offset: i * CHUNK_SEC });
+  }
+
+  // تفريغ متوازٍ.
+  const results = await mapPool(chunks, TRANSCRIBE_CONCURRENCY, async (c) => {
     try {
-      const r = await groqTranscribeFile(chunkPath, { groqKey, language });
-      for (const s of r.segments) allSegments.push({ start: s.start + offset, end: s.end + offset, text: s.text });
-      if (r.text) allText.push(r.text);
+      const r = await groqTranscribeWithRetry(c.path, { groqKey, language });
+      return { offset: c.offset, ...r };
     } finally {
-      await unlink(chunkPath).catch(() => {});
+      await unlink(c.path).catch(() => {});
     }
+  });
+
+  // دمج بالترتيب الزمني مع إزاحة الأوقات.
+  const allSegments = [];
+  const allText = [];
+  for (const r of results) {
+    if (!r) continue;
+    for (const s of r.segments) allSegments.push({ start: s.start + r.offset, end: s.end + r.offset, text: s.text });
+    if (r.text) allText.push(r.text);
   }
   return { text: allText.join(" "), segments: allSegments };
 }

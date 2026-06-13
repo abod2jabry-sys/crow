@@ -50,16 +50,20 @@ async function processIngest(id, { url, sourcePath, fileName }) {
     // ───── ١. الصوت ─────
     await setProgress(id, 8, "processing", { stage: "audio", label: "جلب الصوت" });
     if (url) {
-      // الصوت فقط (bestaudio) — ما ننزّل الفيديو إطلاقاً (توفير مساحة).
+      // الصوت فقط (ما ننزّل الفيديو إطلاقاً — توفير مساحة). تسريعات:
+      //  -N 8           : تحميل أجزاء متوازية (يوتيوب DASH) — أسرع بكثير.
+      //  postprocessor  : استخراج 16kHz مونو مباشرة — ملف صغير (يكفي Whisper)
+      //                   فيتسرّع الرفع لـ Groq والتقسيم لاحقاً.
       await run(
-        `"${YTDLP}" --no-warnings --ffmpeg-location "${FFMPEG}" ` +
-        `-f bestaudio -x --audio-format m4a --audio-quality 5 ` +
+        `"${YTDLP}" --no-warnings --ffmpeg-location "${FFMPEG}" -N 8 ` +
+        `-f bestaudio/best -x --audio-format m4a ` +
+        `--postprocessor-args "ffmpeg:-ac 1 -ar 16000 -b:a 48k" ` +
         `-o "${join(dir, "audio.%(ext)s")}" "${url}"`,
         { timeout: 1000 * 60 * 15 }
       );
     } else {
-      // ملف مرفوع: نستخرج صوته فقط للتفريغ (نبقي المصدر للقص لاحقاً).
-      await run(`"${FFMPEG}" -y -i "${sourcePath}" -vn -c:a aac -b:a 96k "${audioPath}"`,
+      // ملف مرفوع: نستخرج صوته فقط للتفريغ (16kHz مونو — أسرع وأصغر).
+      await run(`"${FFMPEG}" -y -i "${sourcePath}" -vn -ac 1 -ar 16000 -c:a aac -b:a 48k "${audioPath}"`,
         { timeout: 1000 * 60 * 10 });
     }
     if (!existsSync(audioPath)) throw new Error("فشل الحصول على الصوت");
