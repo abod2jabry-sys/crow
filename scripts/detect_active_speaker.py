@@ -85,14 +85,21 @@ def main():
         else:
             clusters.append({"cx": d[0], "cy": d[1], "w": d[2], "h": d[3], "n": 1})
 
-    min_count = max(2, int(0.2 * max(1, len(idxs))))
-    faces_px = []  # (cx, cy, w, h) بكسل
+    # فلترة العناقيد: حضور كافٍ (≥30% من العيّنات) + حجم وجه معقول. هذا يمنع
+    # الكشوف الكاذبة العابرة (ميكروفون/يد/خلفية/انعكاس) التي تخلق "موضعاً
+    # وسطياً" لا يخص أي متحدث — فالكادر يبقى دائماً على وجه حقيقي. ثم نُبقي
+    # أقوى ٣ حضوراً فقط (يكفي لأي بودكاست عملي ويمنع الأشباح).
+    min_count = max(3, int(0.30 * max(1, len(idxs))))
+    cand = []
     for c in clusters:
-        if c["n"] >= min_count:
-            faces_px.append((c["cx"] / c["n"], c["cy"] / c["n"], c["w"] / c["n"], c["h"] / c["n"], c["n"]))
-    if not faces_px and clusters:
-        b = max(clusters, key=lambda c: c["n"])
-        faces_px.append((b["cx"] / b["n"], b["cy"] / b["n"], b["w"] / b["n"], b["h"] / b["n"], b["n"]))
+        n = c["n"]; cw = (c["w"] / n) / max(1, W); ch = (c["h"] / n) / max(1, H)
+        if n >= min_count and 0.03 <= cw <= 0.45 and 0.05 <= ch <= 0.6:
+            cand.append(c)
+    if not cand and clusters:
+        cand = [max(clusters, key=lambda c: c["n"])]
+    cand.sort(key=lambda c: -c["n"])
+    cand = cand[:3]
+    faces_px = [(c["cx"] / c["n"], c["cy"] / c["n"], c["w"] / c["n"], c["h"] / c["n"], c["n"]) for c in cand]
     faces_px.sort(key=lambda f: f[0])
 
     faces_out = [{
@@ -176,8 +183,8 @@ def main():
             active = cand
         raw.append(active)
 
-    # بناء مقاطع + فرض أدنى مدة (min-hold) لتفادي الرجفان.
-    MIN_HOLD = 1.0
+    # بناء مقاطع خام.
+    MIN_HOLD = 0.9
     segs = []
     cur = raw[0]; seg_start = times[0]
     for t in range(1, len(times)):
@@ -186,18 +193,28 @@ def main():
             seg_start = times[t]; cur = raw[t]
     segs.append([seg_start, dur or times[-1], cur])
 
-    # دمج المقاطع القصيرة جداً مع جارها (تبقى على المتكلم السابق).
-    merged = []
-    for s in segs:
-        if merged and (s[1] - s[0]) < MIN_HOLD and merged[-1][2] != s[2]:
-            merged[-1][1] = s[1]  # مدّ السابق فوق المقطع القصير
-        elif merged and merged[-1][2] == s[2]:
-            merged[-1][1] = s[1]
-        else:
-            merged.append(s)
-    # تمريرة دمج ثانية للمتجاورات المتطابقة.
+    # دمج تكراري: أي مقطع أقصر من MIN_HOLD يُدمج في جاره (نمدّ الجار ليغطّيه) —
+    # يزيل ومضات التبديل في أي مكان (بداية/وسط/نهاية) فلا يظهر "كادر عابر".
+    changed = True
+    while changed and len(segs) > 1:
+        changed = False
+        for k in range(len(segs)):
+            if segs[k][1] - segs[k][0] < MIN_HOLD:
+                if k == 0:
+                    tgt = 1
+                elif k == len(segs) - 1:
+                    tgt = k - 1
+                else:
+                    tgt = k - 1 if (segs[k - 1][1] - segs[k - 1][0]) >= (segs[k + 1][1] - segs[k + 1][0]) else k + 1
+                if tgt < k:
+                    segs[tgt][1] = segs[k][1]
+                else:
+                    segs[tgt][0] = segs[k][0]
+                segs.pop(k); changed = True; break
+
+    # دمج المتجاورين المتطابقين (نفس المتحدث).
     final = []
-    for s in merged:
+    for s in segs:
         if final and final[-1][2] == s[2]:
             final[-1][1] = s[1]
         else:
