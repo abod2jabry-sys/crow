@@ -35,15 +35,21 @@ export async function POST(request) {
     const clip = clips.find((c) => c.id === clipId);
     if (!clip) return NextResponse.json({ error: "المقطع غير موجود" }, { status: 404 });
 
-    // المقطع الطولي المؤطّر — من حالة المعاينة إن وُجدت، وإلا نبنيه الآن.
+    // المقطع الطولي المؤطّر — يُبنى من segments حالة المعاينة (تحترم ضبط
+    // المستخدم لنقاط التبديل)؛ وإلا نكتشف من جديد.
     const statePath = join(pdir, `reframe_${clipId}.json`);
     const reframedPath = join(pdir, `reframed_${clipId}.mp4`);
-    let verticalPath = reframedPath;
-    if (!(existsSync(statePath) && existsSync(reframedPath))) {
-      const rawSeg = await ensureRawSegment(pdir, meta, clip);
+    const verticalPath = reframedPath;
+    const rawSeg = await ensureRawSegment(pdir, meta, clip);
+    let buildOpts;
+    if (existsSync(statePath)) {
+      const st = JSON.parse(await readFile(statePath, "utf-8"));
+      buildOpts = { srcW: st.srcW, srcH: st.srcH, segments: st.segments, mainCenterX: st.mainCenterX };
+    } else {
       const a = await analyzeReframe(rawSeg);
-      await buildReframed(rawSeg, reframedPath, { srcW: a.srcW, srcH: a.srcH, segments: a.segments, mainCenterX: a.mainCenterX });
+      buildOpts = { srcW: a.srcW, srcH: a.srcH, segments: a.segments, mainCenterX: a.mainCenterX };
     }
+    await buildReframed(rawSeg, reframedPath, buildOpts);
     if (!existsSync(verticalPath)) throw new Error("فشل تحضير المقطع المؤطّر");
 
     // ───── action=download: أرجع الملف مباشرة ─────

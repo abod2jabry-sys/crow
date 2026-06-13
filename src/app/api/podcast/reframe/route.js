@@ -1,14 +1,15 @@
-// معاينة وضبط التأطير (P3.2):
-//   action="preview"  : يضمن المقطع الخام → يكتشف المتكلم → يبني المؤطّر +
-//                       يحفظ الحالة (reframe_<clipId>.json). يرجّع الحالة.
-//   action="apply"    : يعيد بناء المؤطّر بـ segments معدّلة من المستخدم.
-//   action="download" : يبني نسخة عالية الجودة ويرجّعها attachment.
-// الحالة المحفوظة = مصدر الحقيقة لزر «المحرر» لاحقاً (بلا إعادة كشف).
+// معاينة وضبط التأطير (P3/P4):
+//   action="preview"  : يضمن المقطع الخام (الأفقي) → يكتشف المتكلم/الكتات →
+//                       يحفظ الحالة. **لا يعيد الترميز** — المعاينة في المتصفح
+//                       عبر CSS على المقطع الأفقي (لحظية، تحكم سريع).
+//   action="apply"    : يحفظ segments المعدّلة فقط (لحظي، بلا ترميز).
+//   action="download" : يبني نسخة عالية الجودة من segments الحالية ويرجّعها.
+// الحالة المحفوظة (reframe_<clipId>.json) = مصدر الحقيقة لزر «المحرر»/التحميل.
 
 import { NextResponse } from "next/server";
 import { readFile, writeFile } from "fs/promises";
 import { existsSync } from "fs";
-import { join } from "path";
+import { join, basename } from "path";
 import { ensureRawSegment, analyzeReframe, buildReframed } from "@/lib/podcast-clip";
 import { withProjectLock } from "@/lib/project-lock";
 
@@ -34,12 +35,18 @@ export async function POST(request) {
     const meta = JSON.parse(await readFile(join(pdir, "meta.json"), "utf-8"));
     const clip = await loadClip(pdir, clipId);
     const statePath = join(pdir, `reframe_${clipId}.json`);
-    const reframedName = `reframed_${clipId}.mp4`;
-    const reframedPath = join(pdir, reframedName);
+    const clipDuration = +(clip.endSec - clip.startSec).toFixed(2);
 
-    // نُسلسل عمليات نفس المقطع (تنزيل/ترميز ثقيلة) تحت قفل.
     return await withProjectLock(`${podcastId}:${clipId}`, async () => {
-      // ───── download HQ ─────
+      // ───── apply: حفظ segments المعدّلة فقط (لحظي) ─────
+      if (action === "apply") {
+        const state = JSON.parse(await readFile(statePath, "utf-8"));
+        state.segments = Array.isArray(editedSegments) ? editedSegments : state.segments;
+        await writeFile(statePath, JSON.stringify(state, null, 2));
+        return NextResponse.json({ success: true, ...state, clipDuration });
+      }
+
+      // ───── download HQ (يبني من segments الحالية) ─────
       if (action === "download") {
         let state = null;
         try { state = JSON.parse(await readFile(statePath, "utf-8")); } catch {}
@@ -51,8 +58,6 @@ export async function POST(request) {
         const hqPath = join(pdir, `hq_${clipId}.mp4`);
         await buildReframed(rawSeg, hqPath, { ...state, hq: true });
         const buf = await readFile(hqPath);
-        // اسم الملف: ASCII آمن للترويسة + filename* بالعربي (RFC 5987) — الترويسات
-        // لا تقبل أحرفاً فوق Latin-1.
         const ascii = ((clip.title || "clip").replace(/[^a-zA-Z0-9]+/g, "_").slice(0, 30) || "clip");
         const utf8 = encodeURIComponent(`${(clip.title || "clip").slice(0, 40)}_9x16_HQ.mp4`);
         return new NextResponse(buf, {
@@ -60,32 +65,22 @@ export async function POST(request) {
         });
       }
 
-      // ───── apply (إعادة بناء بـ segments معدّلة) ─────
-      if (action === "apply") {
+      // ───── preview: يضمن الخام + يكتشف + يحفظ الحالة (بلا ترميز) ─────
+      if (existsSync(statePath)) {
         const state = JSON.parse(await readFile(statePath, "utf-8"));
-        const rawSeg = await ensureRawSegment(pdir, meta, clip);
-        const segs = Array.isArray(editedSegments) ? editedSegments : state.segments;
-        await buildReframed(rawSeg, reframedPath, { srcW: state.srcW, srcH: state.srcH, segments: segs, mainCenterX: state.mainCenterX });
-        const newState = { ...state, segments: segs, reframedFile: reframedName };
-        await writeFile(statePath, JSON.stringify(newState, null, 2));
-        return NextResponse.json({ success: true, ...newState, clipDuration: clip.endSec - clip.startSec });
-      }
-
-      // ───── preview (افتراضي) ─────
-      // لو الحالة + الملف موجودان، نرجّعهما بلا إعادة عمل.
-      if (existsSync(statePath) && existsSync(reframedPath)) {
-        const state = JSON.parse(await readFile(statePath, "utf-8"));
-        return NextResponse.json({ success: true, ...state, clipDuration: clip.endSec - clip.startSec, cached: true });
+        // تأكد أن المقطع الخام موجود للمعاينة (قد يكون حُذف).
+        const rawName = state.rawFile || `seg_${clipId}.mp4`;
+        if (!existsSync(join(pdir, rawName))) { try { await ensureRawSegment(pdir, meta, clip); } catch {} }
+        return NextResponse.json({ success: true, ...state, rawFile: rawName, clipDuration, cached: true });
       }
       const rawSeg = await ensureRawSegment(pdir, meta, clip);
       const a = await analyzeReframe(rawSeg);
-      await buildReframed(rawSeg, reframedPath, { srcW: a.srcW, srcH: a.srcH, segments: a.segments, mainCenterX: a.mainCenterX });
       const state = {
         srcW: a.srcW, srcH: a.srcH, faces: a.faces, segments: a.segments,
-        mainCenterX: a.mainCenterX, reframedFile: reframedName,
+        mainCenterX: a.mainCenterX, rawFile: basename(rawSeg),
       };
       await writeFile(statePath, JSON.stringify(state, null, 2));
-      return NextResponse.json({ success: true, ...state, clipDuration: clip.endSec - clip.startSec });
+      return NextResponse.json({ success: true, ...state, clipDuration });
     });
   } catch (err) {
     console.error("[podcast reframe]", err);

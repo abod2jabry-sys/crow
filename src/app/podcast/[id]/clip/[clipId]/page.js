@@ -1,7 +1,9 @@
 "use client";
-// صفحة معاينة وضبط التأطير (P3.3): مشغّل المقطع المؤطّر + خط زمني ملوّن يبيّن
-// متى تبدّل الكادر بين المتحدثين، مع سحب نقاط التبديل (تطويل/تقصير) وتبديل
-// المتحدث لأي مقطع، ثم «المحرر» أو «تحميل بأعلى جودة».
+// صفحة معاينة وضبط التأطير (P3/P4) — **معاينة CSS فورية**:
+// نشغّل المقطع الأفقي الأصلي ونقصّ 9:16 بالـ CSS (نزيح الفيديو أفقياً ليتمركز
+// على وجه المتكلم الحالي). الكادر يقفز لحظياً عند حدود التبديل، وأي ضبط للخط
+// الزمني ينعكس **فوراً** بلا إعادة ترميز. الترميز يصير مرة واحدة فقط عند
+// «المحرر» أو «التحميل».
 import { useEffect, useState, useCallback, useRef, use } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
@@ -11,7 +13,7 @@ const MODE_META = {
   "split-broll": { label: "سبلت", icon: "▤" },
   "broll-only": { label: "بيرول", icon: "▦" },
 };
-const FACE_COLORS = ["#3b82f6", "#f59e0b", "#10b981"]; // يسار/يمين/ثالث
+const FACE_COLORS = ["#3b82f6", "#f59e0b", "#10b981"];
 
 function fmt(t) {
   const s = Math.max(0, Math.round(t || 0));
@@ -22,19 +24,17 @@ export default function ClipReframePage({ params }) {
   const { id, clipId } = use(params);
   const router = useRouter();
   const videoRef = useRef(null);
+  const cropRef = useRef(null);
   const barRef = useRef(null);
-  const [state, setState] = useState(null);      // {srcW,srcH,faces,segments,clipDuration,...}
-  const [segments, setSegments] = useState([]);  // قابلة للتعديل محلياً
+  const segsRef = useRef([]);     // أحدث segments للـ rAF (بلا re-render)
+  const [state, setState] = useState(null);
+  const [segments, setSegments] = useState([]);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState(null);
-  const [applying, setApplying] = useState(false);
-  const [busy, setBusy] = useState(null);        // editor|download
+  const [busy, setBusy] = useState(null);
   const [mode, setMode] = useState("ai");
-  const [ver, setVer] = useState(0);             // كسر كاش الفيديو بعد apply
   const [playhead, setPlayhead] = useState(0);
-  const [dirty, setDirty] = useState(false);
 
-  // الوجوه مرتّبة يسار→يمين → فهرس/لون لكل centerX.
   const faces = (state?.faces || []).slice().sort((a, b) => a.centerX - b.centerX);
   const faceIndexOf = (cx) => {
     let bi = 0, bd = Infinity;
@@ -42,6 +42,8 @@ export default function ClipReframePage({ params }) {
     return bi;
   };
   const dur = state?.clipDuration || 0;
+  const mainCX = state?.mainCenterX ?? 0.5;
+  segsRef.current = segments;
 
   const preview = useCallback(async () => {
     setLoading(true); setErr(null);
@@ -54,84 +56,100 @@ export default function ClipReframePage({ params }) {
       if (d.error) throw new Error(d.error);
       setState(d);
       setSegments(d.segments || []);
-      setVer((v) => v + 1);
     } catch (e) { setErr(e.message); }
     setLoading(false);
   }, [id, clipId]);
 
   useEffect(() => { preview(); }, [preview]);
 
-  // مزامنة المؤشر مع الفيديو.
+  // حفظ segments للخادم (لحظي — بلا ترميز). يُستدعى عند انتهاء أي تعديل.
+  const persist = useCallback(async (segs) => {
+    try {
+      await fetch("/api/podcast/reframe", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ podcastId: id, clipId, action: "apply", segments: segs }),
+      });
+    } catch {}
+  }, [id, clipId]);
+
+  // ───── حلقة rAF: قصّ CSS حسب المتكلم الحالي + مزامنة المؤشر ─────
   useEffect(() => {
-    const v = videoRef.current; if (!v) return;
-    const on = () => setPlayhead(v.currentTime);
-    v.addEventListener("timeupdate", on);
-    return () => v.removeEventListener("timeupdate", on);
-  }, [ver]);
+    if (!state) return;
+    let raf;
+    const tick = () => {
+      const v = videoRef.current, crop = cropRef.current;
+      if (v && crop && state.srcW && state.srcH) {
+        const t = v.currentTime || 0;
+        setPlayhead(t);
+        const segs = segsRef.current;
+        let cx = mainCX;
+        if (segs.length) {
+          const seg = segs.find((s) => t >= s.start && t < s.end) || segs[segs.length - 1];
+          cx = seg.centerX;
+        }
+        const ch = crop.clientHeight, cw = crop.clientWidth;
+        const vw = ch * (state.srcW / state.srcH); // عرض الفيديو المُقاس لارتفاع الحاوية
+        let left = cw / 2 - cx * vw;
+        left = Math.max(cw - vw, Math.min(0, left));
+        v.style.height = ch + "px"; v.style.width = vw + "px";
+        v.style.left = left + "px"; v.style.top = "0px";
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [state, mainCX]);
 
   // ───── سحب حدود التبديل ─────
   const draggingRef = useRef(null);
   const onHandleDown = (i) => (e) => {
     e.preventDefault();
-    draggingRef.current = i; // الحد بين segment i و i+1
+    draggingRef.current = i;
     const move = (ev) => {
       const bar = barRef.current; if (!bar || draggingRef.current == null) return;
       const rect = bar.getBoundingClientRect();
       const clientX = ev.touches ? ev.touches[0].clientX : ev.clientX;
-      // RTL: اليسار = وقت أكبر؟ لا — نستخدم نسبة فيزيائية ثم نطابقها مع dir.
       let ratio = (clientX - rect.left) / rect.width;
-      if (document.dir === "rtl" || getComputedStyle(bar).direction === "rtl") ratio = 1 - ratio;
+      if (getComputedStyle(bar).direction === "rtl") ratio = 1 - ratio;
       ratio = Math.max(0, Math.min(1, ratio));
       const t = ratio * dur;
       setSegments((segs) => {
         const k = draggingRef.current;
         const next = segs.map((s) => ({ ...s }));
-        const lo = next[k].start + 0.5;
-        const hi = next[k + 1].end - 0.5;
+        const lo = next[k].start + 0.4, hi = next[k + 1].end - 0.4;
         const nt = Math.max(lo, Math.min(hi, t));
         next[k].end = nt; next[k + 1].start = nt;
         return next;
       });
-      setDirty(true);
     };
-    const up = () => { draggingRef.current = null; window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); };
+    const up = () => {
+      draggingRef.current = null;
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      persist(segsRef.current);
+    };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
   };
 
-  // تبديل المتحدث لمقطع (تصحيح لو الكشف غلط).
   const cycleFace = (i) => {
     if (faces.length < 2) return;
     setSegments((segs) => {
       const next = segs.map((s) => ({ ...s }));
       const cur = faceIndexOf(next[i].centerX);
-      const nf = faces[(cur + 1) % faces.length];
-      next[i].centerX = nf.centerX;
-      return next;
+      next[i].centerX = faces[(cur + 1) % faces.length].centerX;
+      const out = next;
+      setTimeout(() => persist(out), 0);
+      return out;
     });
-    setDirty(true);
   };
 
-  const applyEdits = async () => {
-    setApplying(true); setErr(null);
-    try {
-      const res = await fetch("/api/podcast/reframe", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ podcastId: id, clipId, action: "apply", segments }),
-      });
-      const d = await res.json();
-      if (d.error) throw new Error(d.error);
-      setState((s) => ({ ...s, segments: d.segments }));
-      setVer((v) => v + 1);
-      setDirty(false);
-    } catch (e) { setErr(e.message); }
-    setApplying(false);
-  };
+  const seekTo = (t) => { const v = videoRef.current; if (v) v.currentTime = t; };
 
   const goEditor = async () => {
-    if (dirty) { if (!confirm("فيه تعديلات ما طبّقتها — تكمّل بدونها؟")) return; }
     setBusy("editor");
     try {
+      await persist(segments);
       const res = await fetch("/api/podcast/clip", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ podcastId: id, clipId, mode, action: "editor" }),
@@ -145,6 +163,7 @@ export default function ClipReframePage({ params }) {
   const downloadHQ = async () => {
     setBusy("download");
     try {
+      await persist(segments);
       const res = await fetch("/api/podcast/reframe", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ podcastId: id, clipId, action: "download" }),
@@ -163,13 +182,13 @@ export default function ClipReframePage({ params }) {
       <div style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center" }}>
         <div style={{ textAlign: "center" }}>
           <div className="spinner" style={{ width: 36, height: 36, margin: "0 auto 14px", borderWidth: 3 }} />
-          <p style={{ color: "var(--text-secondary)" }}>جاري تحضير المقطع المؤطّر… (قد يأخذ دقيقة)</p>
+          <p style={{ color: "var(--text-secondary)" }}>جاري تحضير المقطع… (تنزيل اللقطة، قد يأخذ دقيقة)</p>
         </div>
       </div>
     );
   }
 
-  const videoSrc = `/api/podcast/file?id=${id}&name=${state?.reframedFile || `reframed_${clipId}.mp4`}&v=${ver}`;
+  const rawSrc = `/api/podcast/file?id=${id}&name=${state?.rawFile || `seg_${clipId}.mp4`}`;
   const hasSwitch = (segments?.length || 0) > 1;
 
   return (
@@ -178,22 +197,22 @@ export default function ClipReframePage({ params }) {
         <Link href={`/podcast/${id}`} style={{ color: "var(--text-secondary)", fontSize: "13px" }}>← رجوع للمقاطع</Link>
         <h1 style={{ fontSize: "22px", fontWeight: 800, marginTop: "6px" }}>🎬 معاينة وضبط التأطير</h1>
         <p style={{ color: "var(--text-secondary)", fontSize: "13px" }}>
-          {hasSwitch ? "الكادر يلاحق المتكلم — اسحب نقاط التبديل لضبط توقيتها، أو اضغط مقطعاً لتبديل المتحدث." : "لقطة بمتحدث واحد — كادر ثابت عليه."}
+          {hasSwitch ? "الكادر يلاحق المتكلم — اسحب نقاط التبديل لضبطها (المعاينة فورية)، أو اضغط مقطعاً لتبديل المتحدث." : "لقطة بمتحدث واحد — كادر ثابت عليه."}
         </p>
       </div>
 
       {err && <div style={{ padding: "12px", background: "rgba(239,68,68,0.1)", border: "1px solid #ef4444", borderRadius: "10px", color: "#ef4444", marginBottom: "14px", fontSize: "13px" }}>⚠ {err}</div>}
 
-      <div style={{ display: "grid", gridTemplateColumns: "minmax(0,300px) 1fr", gap: "20px", alignItems: "start" }}>
-        {/* المشغّل */}
-        <div style={{ background: "#000", borderRadius: "14px", overflow: "hidden", aspectRatio: "9/16" }}>
+      <div style={{ display: "grid", gridTemplateColumns: "minmax(0,280px) 1fr", gap: "20px", alignItems: "start" }}>
+        {/* مشغّل بقصّ CSS فوري */}
+        <div ref={cropRef} style={{ position: "relative", width: "100%", aspectRatio: "9/16", background: "#000", borderRadius: "14px", overflow: "hidden" }}>
           {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
-          <video ref={videoRef} key={ver} src={videoSrc} controls playsInline style={{ width: "100%", height: "100%", objectFit: "contain", background: "#000" }} />
+          <video ref={videoRef} src={rawSrc} controls playsInline
+            style={{ position: "absolute", maxWidth: "none" }} />
         </div>
 
         {/* الضبط */}
         <div>
-          {/* وسيلة الإيضاح */}
           {hasSwitch && (
             <div style={{ display: "flex", gap: "14px", marginBottom: "10px", flexWrap: "wrap" }}>
               {faces.map((f, i) => (
@@ -205,51 +224,42 @@ export default function ClipReframePage({ params }) {
             </div>
           )}
 
-          {/* الخط الزمني */}
           {hasSwitch ? (
             <>
               <div ref={barRef} dir="rtl" style={{ position: "relative", height: "54px", borderRadius: "10px", overflow: "hidden", background: "var(--bg-tertiary)", userSelect: "none", touchAction: "none" }}>
                 {segments.map((s, i) => {
                   const fi = faceIndexOf(s.centerX);
-                  const leftPct = (s.start / dur) * 100;
-                  const wPct = ((s.end - s.start) / dur) * 100;
+                  const leftPct = (s.start / dur) * 100, wPct = ((s.end - s.start) / dur) * 100;
                   return (
                     <button key={i} onClick={() => cycleFace(i)} title="اضغط لتبديل المتحدث"
                       style={{ position: "absolute", top: 0, bottom: 0, right: `${leftPct}%`, width: `${wPct}%`,
                         background: FACE_COLORS[fi % FACE_COLORS.length], border: "none", cursor: "pointer",
-                        opacity: 0.88, display: "flex", alignItems: "center", justifyContent: "center",
-                        color: "#fff", fontSize: "11px", fontWeight: 700 }}>
+                        opacity: 0.88, color: "#fff", fontSize: "11px", fontWeight: 700 }}>
                       {fmt(s.end - s.start)}
                     </button>
                   );
                 })}
-                {/* مقابض السحب بين المقاطع */}
                 {segments.slice(0, -1).map((s, i) => (
                   <div key={`h${i}`} onPointerDown={onHandleDown(i)}
                     style={{ position: "absolute", top: "-3px", bottom: "-3px", right: `calc(${(s.end / dur) * 100}% - 7px)`, width: "14px", cursor: "ew-resize", zIndex: 5, display: "flex", alignItems: "center", justifyContent: "center" }}>
                     <div style={{ width: "4px", height: "100%", background: "#fff", borderRadius: "2px", boxShadow: "0 0 0 1px rgba(0,0,0,0.4)" }} />
                   </div>
                 ))}
-                {/* المؤشر */}
                 <div style={{ position: "absolute", top: 0, bottom: 0, right: `${(playhead / dur) * 100}%`, width: "2px", background: "#fff", pointerEvents: "none", opacity: 0.9 }} />
               </div>
               <div style={{ display: "flex", justifyContent: "space-between", fontSize: "11px", color: "var(--text-tertiary)", marginTop: "4px" }}>
                 <span>0:00</span><span>{fmt(dur)}</span>
               </div>
-
-              <button onClick={applyEdits} disabled={applying || !dirty}
-                style={{ marginTop: "12px", width: "100%", padding: "10px", borderRadius: "10px", fontWeight: 700, fontSize: "13px", cursor: dirty ? "pointer" : "default",
-                  background: dirty ? "var(--accent)" : "var(--bg-tertiary)", color: dirty ? "#fff" : "var(--text-tertiary)", border: "none" }}>
-                {applying ? "⏳ جاري إعادة التوليد…" : dirty ? "↻ طبّق التعديلات على المعاينة" : "✓ المعاينة محدّثة"}
-              </button>
+              <p style={{ fontSize: "11.5px", color: "var(--text-tertiary)", marginTop: "8px", lineHeight: 1.6 }}>
+                💡 المعاينة فورية — السحب يغيّر متى يبدّل الكادر مباشرةً. التعديلات تُحفظ تلقائياً.
+              </p>
             </>
           ) : (
             <div style={{ padding: "16px", background: "var(--bg-tertiary)", borderRadius: "10px", fontSize: "13px", color: "var(--text-secondary)" }}>
-              لا توجد نقاط تبديل (متحدث واحد).
+              لا توجد نقاط تبديل (متحدث واحد) — الكادر ثابت عليه.
             </div>
           )}
 
-          {/* نمط المشروع + الأزرار */}
           <div style={{ marginTop: "18px", paddingTop: "16px", borderTop: "1px solid var(--border)" }}>
             <div style={{ fontSize: "12px", color: "var(--text-secondary)", marginBottom: "8px" }}>نمط المونتاج للمشروع:</div>
             <div style={{ display: "flex", gap: "6px", marginBottom: "14px" }}>
