@@ -18,7 +18,7 @@ import { join } from "path";
 import { v4 as uuidv4 } from "uuid";
 import { exec } from "child_process";
 import { promisify } from "util";
-import { detectFaces, computeCropWindow, fmtTime } from "@/lib/podcast";
+import { detectActiveSpeaker, computeCropWindow, buildCropXExpr, fmtTime } from "@/lib/podcast";
 
 const execAsync = promisify(exec);
 export const dynamic = "force-dynamic";
@@ -90,27 +90,40 @@ export async function POST(request) {
     const { stdout: dimOut } = await run(`ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 "${rawSeg}"`);
     const [srcW, srcH] = dimOut.trim().split(",").map((n) => parseInt(n, 10));
 
-    // ───── ٢. كشف الوجه الثابت → مركز أفقي ─────
+    // ───── ٢. كشف المتكلم النشط → مركز أفقي (ثابت) أو خط تبديل ─────
     let faceCenterX = 0.5;
+    let speakerSegments = []; // [{start,end,centerX}] — فاضي = شخص واحد/ثابت
     if (srcW > srcH) { // أفقي → نحتاج reframe
-      const det = await detectFaces(rawSeg, 16);
+      const det = await detectActiveSpeaker(rawSeg, 24);
       if (det.faces?.length) {
-        // المرحلة ١ (شخص واحد): الوجه الأكثر حضوراً = المتحدث الرئيسي.
         const main = det.faces.reduce((a, b) => (b.count > a.count ? b : a));
-        faceCenterX = main.centerX;
+        faceCenterX = main.centerX; // المتحدث الرئيسي (للقص الثابت/الافتراضي)
       }
+      // وجهان+ وخط تبديل موجود → الكادر يلاحق المتكلم (طلب المستخدم).
+      if (det.segments?.length > 1) speakerSegments = det.segments;
     }
 
-    // ───── ٣. القص الطولي 9:16 الثابت ─────
+    // ───── ٣. القص الطولي 9:16 ─────
     const verticalPath = join(pdir, `vertical_${clipId}.mp4`);
     if (existsSync(verticalPath)) await unlink(verticalPath).catch(() => {});
     if (srcW > srcH) {
-      const { x, w, h } = computeCropWindow(srcW, srcH, faceCenterX);
-      await run(
-        `"${FFMPEG}" -y -i "${rawSeg}" -vf "crop=${w}:${h}:${x}:0" ` +
-        `-c:v libx264 -preset fast -crf 18 -c:a aac -b:a 192k -movflags +faststart "${verticalPath}"`,
-        { timeout: 1000 * 60 * 10 }
-      );
+      const dyn = speakerSegments.length ? buildCropXExpr(srcW, srcH, speakerSegments) : null;
+      if (dyn) {
+        // قص ديناميكي: x كدالة زمن يقفز لوجه المتكلم (تبديل لحظي). encode واحد.
+        await run(
+          `"${FFMPEG}" -y -i "${rawSeg}" -vf "crop=${dyn.cropW}:${dyn.h}:x='${dyn.xExpr}':y=0" ` +
+          `-c:v libx264 -preset fast -crf 18 -c:a aac -b:a 192k -movflags +faststart "${verticalPath}"`,
+          { timeout: 1000 * 60 * 10 }
+        );
+      } else {
+        // قص ثابت متمركز على المتحدث (شخص واحد — سلوك المرحلة ١).
+        const { x, w, h } = computeCropWindow(srcW, srcH, faceCenterX);
+        await run(
+          `"${FFMPEG}" -y -i "${rawSeg}" -vf "crop=${w}:${h}:${x}:0" ` +
+          `-c:v libx264 -preset fast -crf 18 -c:a aac -b:a 192k -movflags +faststart "${verticalPath}"`,
+          { timeout: 1000 * 60 * 10 }
+        );
+      }
     } else {
       // المصدر طولي/مربع أصلاً — انسخه كما هو (لا reframe).
       await run(`"${FFMPEG}" -y -i "${rawSeg}" -c copy -movflags +faststart "${verticalPath}"`)

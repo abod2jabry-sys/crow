@@ -132,6 +132,38 @@ export function computeCropWindow(srcW, srcH, faceCenterX = 0.5) {
   return { x, w, h: srcH };
 }
 
+// اكتشاف المتكلم النشط (P2): خط زمني لتبديل الكادر على وجه من يتكلم.
+// يرجّع { width, height, faces, segments:[{start,end,centerX}] }؛ segments
+// فاضية = أقل من وجهين (يقع المستدعي على قص ثابت — سلوك المرحلة ١).
+export async function detectActiveSpeaker(videoPath, samples = 24) {
+  const script = join(process.cwd(), "scripts", "detect_active_speaker.py");
+  try {
+    const { stdout } = await run(`python3 "${script}" "${videoPath}" ${samples}`);
+    const data = JSON.parse(stdout.trim());
+    if (data.error) { console.warn("[detectActiveSpeaker]", data.error); return { width: 0, height: 0, faces: [], segments: [] }; }
+    return data;
+  } catch (e) {
+    console.warn("[detectActiveSpeaker] failed:", e.message);
+    return { width: 0, height: 0, faces: [], segments: [] };
+  }
+}
+
+// تعبير ffmpeg لـ crop.x كدالة زمن (تبديل لحظي على المتكلم). يبني نافذة 9:16
+// لكل مقطع زمني عند مركز وجه متكلمه. يرجّع { cropW, h, xExpr } أو null لو لا
+// مقاطع. الحدود مقصوصة داخل [0, srcW-cropW].
+export function buildCropXExpr(srcW, srcH, segments) {
+  if (!segments?.length) return null;
+  const cropW = Math.min(Math.round((srcH * 9) / 16), srcW);
+  const xOf = (cx) => Math.max(0, Math.min(srcW - cropW, Math.round(cx * srcW - cropW / 2)));
+  // نبني if(between(t,s,e), x, ...) متداخلة؛ الافتراضي = x آخر مقطع.
+  let expr = String(xOf(segments[segments.length - 1].centerX));
+  for (let i = segments.length - 1; i >= 0; i--) {
+    const s = segments[i];
+    expr = `if(between(t,${s.start.toFixed(2)},${s.end.toFixed(2)}),${xOf(s.centerX)},${expr})`;
+  }
+  return { cropW, h: srcH, xExpr: expr };
+}
+
 // ───── اختيار المقاطع عبر Claude ─────
 export async function selectClips(transcript, { topicHint = "", count = 5 } = {}) {
   const segs = transcript.segments || [];
