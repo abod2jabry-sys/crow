@@ -27,8 +27,6 @@ export default function PodcastProposalsPage({ params }) {
   const router = useRouter();
   const [progress, setProgress] = useState({ progress: 0, status: "processing", label: "" });
   const [data, setData] = useState(null); // { meta, clips }
-  const [mode, setMode] = useState("ai");
-  const [busyClip, setBusyClip] = useState(null); // clipId قيد التحضير
   const [previewClip, setPreviewClip] = useState(null);
 
   const loadData = useCallback(async () => {
@@ -55,35 +53,10 @@ export default function PodcastProposalsPage({ params }) {
     return () => { stop = true; };
   }, [id, loadData]);
 
-  const goEditor = async (clip) => {
-    setBusyClip(clip.id);
-    try {
-      const res = await fetch("/api/podcast/clip", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ podcastId: id, clipId: clip.id, mode, action: "editor" }),
-      });
-      const d = await res.json();
-      if (d.error || !d.projectId) throw new Error(d.error || "فشل تحضير المقطع");
-      router.push(`/processing/${d.projectId}`);
-    } catch (e) { alert("⚠ " + e.message); setBusyClip(null); }
-  };
-
-  const download = async (clip) => {
-    setBusyClip(clip.id + "-dl");
-    try {
-      const res = await fetch("/api/podcast/clip", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ podcastId: id, clipId: clip.id, action: "download" }),
-      });
-      if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.error || "فشل التحميل"); }
-      const blob = await res.blob();
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = `${(clip.title || "clip").slice(0, 40)}_9x16.mp4`;
-      a.click();
-      URL.revokeObjectURL(a.href);
-    } catch (e) { alert("⚠ " + e.message); }
-    setBusyClip(null);
+  // الزر يفتح صفحة المعاينة والضبط (مو مباشرة المحرر) — يشوف التأطير وتبديل
+  // الكادر ويضبطها قبل المتابعة.
+  const openReframe = (clip) => {
+    router.push(`/podcast/${id}/clip/${clip.id}`);
   };
 
   // ───── حالة المعالجة ─────
@@ -119,29 +92,13 @@ export default function PodcastProposalsPage({ params }) {
 
   return (
     <div style={{ minHeight: "100vh", padding: "32px 24px 56px", maxWidth: "1100px", margin: "0 auto" }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "12px", flexWrap: "wrap", marginBottom: "8px" }}>
-        <div>
-          <h1 style={{ fontSize: "26px", fontWeight: 800, marginBottom: "4px" }}>✂️ أقوى {clips.length} مقاطع</h1>
-          <p style={{ color: "var(--text-secondary)", fontSize: "14px" }}>{data.meta?.title || "بودكاست"} · اختر مقطعاً وحوّله شورت طولي</p>
-        </div>
-        {/* اختيار نمط المونتاج للمشروع الناتج */}
-        <div style={{ display: "flex", gap: "6px", alignItems: "center", background: "var(--bg-secondary)", border: "1px solid var(--border)", borderRadius: "12px", padding: "6px" }}>
-          {Object.entries(MODE_META).map(([m, meta]) => (
-            <button key={m} onClick={() => setMode(m)}
-              style={{
-                padding: "7px 12px", borderRadius: "8px", fontSize: "12.5px", fontWeight: 700, cursor: "pointer", border: "none",
-                background: mode === m ? "var(--accent)" : "transparent", color: mode === m ? "#fff" : "var(--text-secondary)",
-              }}>
-              {meta.icon} {meta.label}
-            </button>
-          ))}
-        </div>
+      <div style={{ marginBottom: "8px" }}>
+        <h1 style={{ fontSize: "26px", fontWeight: 800, marginBottom: "4px" }}>✂️ أقوى {clips.length} مقاطع</h1>
+        <p style={{ color: "var(--text-secondary)", fontSize: "14px" }}>{data.meta?.title || "بودكاست"} · اختر مقطعاً لمعاينته وضبط تأطيره</p>
       </div>
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(330px, 1fr))", gap: "16px", marginTop: "18px" }}>
         {clips.map((c, i) => {
-          const busy = busyClip === c.id;
-          const dling = busyClip === c.id + "-dl";
           const isPreview = previewClip === c.id;
           return (
             <div key={c.id} style={{ background: "var(--bg-secondary)", border: "1px solid var(--border)", borderRadius: "16px", overflow: "hidden", display: "flex", flexDirection: "column" }}>
@@ -188,11 +145,8 @@ export default function PodcastProposalsPage({ params }) {
                   </p>
                 )}
                 <div style={{ display: "flex", gap: "8px", marginTop: "auto", paddingTop: "6px" }}>
-                  <button onClick={() => goEditor(c)} disabled={busy || dling} className="btn btn-primary" style={{ flex: 1, padding: "9px", fontSize: "13px", fontWeight: 700 }}>
-                    {busy ? "⏳ جاري التحضير…" : "🎬 الذهاب للمحرر"}
-                  </button>
-                  <button onClick={() => download(c)} disabled={busy || dling} className="btn btn-secondary" style={{ padding: "9px 12px", fontSize: "13px" }} title="تحميل المقطع الطولي مباشرة">
-                    {dling ? "⏳" : "⬇️"}
+                  <button onClick={() => openReframe(c)} className="btn btn-primary" style={{ flex: 1, padding: "9px", fontSize: "13px", fontWeight: 700 }}>
+                    🎬 معاينة وضبط التأطير
                   </button>
                 </div>
               </div>

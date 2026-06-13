@@ -49,9 +49,10 @@ export async function POST(request) {
     // ───── action=download: أرجع الملف مباشرة ─────
     if (action === "download") {
       const buf = await readFile(verticalPath);
-      const safeName = (clip.title || "clip").replace(/[^؀-ۿa-zA-Z0-9]+/g, "_").slice(0, 40);
+      const ascii = ((clip.title || "clip").replace(/[^a-zA-Z0-9]+/g, "_").slice(0, 30) || "clip");
+      const utf8 = encodeURIComponent(`${(clip.title || "clip").slice(0, 40)}_9x16.mp4`);
       return new NextResponse(buf, {
-        headers: { "Content-Type": "video/mp4", "Content-Disposition": `attachment; filename="${safeName}_9x16.mp4"` },
+        headers: { "Content-Type": "video/mp4", "Content-Disposition": `attachment; filename="${ascii}_9x16.mp4"; filename*=UTF-8''${utf8}` },
       });
     }
 

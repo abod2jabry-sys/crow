@@ -51,9 +51,12 @@ export async function POST(request) {
         const hqPath = join(pdir, `hq_${clipId}.mp4`);
         await buildReframed(rawSeg, hqPath, { ...state, hq: true });
         const buf = await readFile(hqPath);
-        const safe = (clip.title || "clip").replace(/[^؀-ۿa-zA-Z0-9]+/g, "_").slice(0, 40);
+        // اسم الملف: ASCII آمن للترويسة + filename* بالعربي (RFC 5987) — الترويسات
+        // لا تقبل أحرفاً فوق Latin-1.
+        const ascii = ((clip.title || "clip").replace(/[^a-zA-Z0-9]+/g, "_").slice(0, 30) || "clip");
+        const utf8 = encodeURIComponent(`${(clip.title || "clip").slice(0, 40)}_9x16_HQ.mp4`);
         return new NextResponse(buf, {
-          headers: { "Content-Type": "video/mp4", "Content-Disposition": `attachment; filename="${safe}_9x16_HQ.mp4"` },
+          headers: { "Content-Type": "video/mp4", "Content-Disposition": `attachment; filename="${ascii}_9x16_HQ.mp4"; filename*=UTF-8''${utf8}` },
         });
       }
 
