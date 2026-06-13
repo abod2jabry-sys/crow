@@ -1,6 +1,7 @@
 node_modules/
 .next/
-projects/
+# بيانات مشاريع المستخدم بالجذر فقط — مو مجلد الكود src/app/projects
+/projects/
 *.mp4
 *.mov
 .env*
