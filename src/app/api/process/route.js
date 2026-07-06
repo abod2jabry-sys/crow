@@ -6,6 +6,8 @@ import { analyzeContextAndHeadlines, proposeMotion, proposeUniformOverlays, spli
 import { getFontFamily, DEFAULT_FONT_ID } from "@/lib/fonts";
 import { claudeChat, lightModel } from "@/lib/claude";
 import { internalHeaders } from "@/lib/internal-key";
+import { findUserById } from "@/lib/auth";
+import { chargeVideo } from "@/lib/credits";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300; // 5 minutes max for render
@@ -2368,6 +2370,19 @@ export async function POST(request) {
           extractAudio(projectDir, inputPath),
           detectSilences(projectDir, inputPath),
         ]);
+        // حصة الفيديوهات: يُخصم فيديو واحد لكل مشروع عند أول معالجة
+        // (بعد ffprobe حتى نفحص حد المدة). الأدمن بلا حصة، والمشروع
+        // القديم بلا مالك ما يُخصم. لو الرفض: نوقف قبل حفظ meta فما يُحسب.
+        if (!meta.videoCharged && meta.ownerId) {
+          const owner = findUserById(meta.ownerId);
+          if (owner && owner.role !== "admin") {
+            const ch = chargeVideo(meta.ownerId, videoInfo?.duration || 0, projectId);
+            if (!ch.ok) {
+              return NextResponse.json({ error: ch.error }, { status: 402 });
+            }
+          }
+          meta.videoCharged = true;
+        }
         meta.videoInfo = videoInfo;
         meta.silences = silences;
         meta.currentStep = 1;

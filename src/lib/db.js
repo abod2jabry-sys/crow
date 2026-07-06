@@ -47,7 +47,34 @@ function migrate(db) {
       expires_at INTEGER NOT NULL,
       used       INTEGER NOT NULL DEFAULT 0
     );
+    CREATE TABLE IF NOT EXISTS subscriptions (
+      user_id         TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      plan            TEXT NOT NULL DEFAULT 'trial',
+      status          TEXT NOT NULL DEFAULT 'active',
+      videos_quota    INTEGER NOT NULL DEFAULT 0,
+      videos_used     INTEGER NOT NULL DEFAULT 0,
+      credits_quota   INTEGER NOT NULL DEFAULT 0,
+      credits_balance INTEGER NOT NULL DEFAULT 0,
+      period_start    INTEGER NOT NULL,
+      period_end      INTEGER NOT NULL,
+      updated_at      INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS credit_ledger (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      ts         INTEGER NOT NULL,
+      action     TEXT NOT NULL,
+      amount     INTEGER NOT NULL,
+      balance    INTEGER NOT NULL,
+      project_id TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_ledger_user ON credit_ledger(user_id, ts);
   `);
+  // أعمدة أُضيفت بعد أول إصدار — ALTER آمن (يتجاهل الموجود).
+  const userCols = db.prepare("PRAGMA table_info(users)").all().map((c) => c.name);
+  if (!userCols.includes("banned")) {
+    db.exec("ALTER TABLE users ADD COLUMN banned INTEGER NOT NULL DEFAULT 0");
+  }
 }
 
 // Singleton عبر globalThis — hot-reload في dev يعيد تحميل الموديولات،
