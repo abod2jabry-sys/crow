@@ -156,6 +156,24 @@ export default function AccountPage() {
             <input style={S.input} type="password" dir="ltr" value={nxt} onChange={(e) => setNxt(e.target.value)} required minLength={8} autoComplete="new-password" />
             <button className="btn btn-sm btn-primary" disabled={busy}>تغيير كلمة المرور</button>
           </form>
+
+          <div style={{ borderTop: "1px solid var(--border)", marginTop: 16, paddingTop: 14 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+              <div>
+                <div style={{ fontSize: 13, color: "var(--text-primary)" }}>
+                  الأجهزة المتصلة: <b>{data.user.sessionCount ?? 1}</b>
+                </div>
+                <div style={{ fontSize: 11.5, color: "var(--text-tertiary)", marginTop: 2 }}>
+                  لو دخلت من جهاز ما تعرفه، سجّل الخروج من الكل.
+                </div>
+              </div>
+              <button
+                className="btn btn-sm"
+                disabled={busy || (data.user.sessionCount ?? 1) <= 1}
+                onClick={() => post({ op: "logoutOthers" }, "set", "تم تسجيل الخروج من بقية الأجهزة.")}
+              >خروج من الأجهزة الأخرى</button>
+            </div>
+          </div>
         </div>
       </div>
 

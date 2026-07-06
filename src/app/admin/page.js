@@ -32,6 +32,7 @@ export default function AdminPage() {
   const [tickets, setTickets] = useState([]);
   const [ticket, setTicket] = useState(null); // تذكرة مفتوحة للرد
   const [reply, setReply] = useState("");
+  const [q, setQ] = useState(""); // بحث بالمستخدمين
 
   const load = useCallback(async () => {
     try {
@@ -118,6 +119,18 @@ export default function AdminPage() {
         <div style={S.card}><div style={S.cardNum}>{stats.banned}</div><div style={S.cardLbl}>محظور</div></div>
       </div>
 
+      <input
+        value={q}
+        onChange={(e) => setQ(e.target.value)}
+        placeholder="🔍 ابحث بالاسم أو الإيميل…"
+        style={{
+          width: "100%", maxWidth: 360, padding: "9px 13px", marginBottom: 12,
+          background: "var(--bg-tertiary)", border: "1px solid var(--border)",
+          borderRadius: 10, color: "var(--text-primary)", fontSize: 13,
+          fontFamily: "inherit", outline: "none",
+        }}
+      />
+
       <div className="glass-panel" style={{ borderRadius: 14, padding: 4, overflowX: "auto" }}>
         <table style={S.table}>
           <thead>
@@ -127,13 +140,21 @@ export default function AdminPage() {
               <th style={S.th}>الباقة</th>
               <th style={S.th}>الفيديوهات</th>
               <th style={S.th}>الكردت</th>
+              <th style={S.th}>مشاريع</th>
+              <th style={S.th}>أجهزة</th>
               <th style={S.th}>تنتهي</th>
               <th style={S.th}>آخر دخول</th>
               <th style={S.th}>إجراءات</th>
             </tr>
           </thead>
           <tbody>
-            {users.map((u) => (
+            {users
+              .filter((u) => {
+                const s = q.trim().toLowerCase();
+                if (!s) return true;
+                return (u.name || "").toLowerCase().includes(s) || (u.email || "").toLowerCase().includes(s);
+              })
+              .map((u) => (
               <tr key={u.id}>
                 <td style={S.td}>
                   <div style={{ color: "var(--text-primary)", fontWeight: 600 }}>
@@ -180,6 +201,8 @@ export default function AdminPage() {
                     </span>
                   )}
                 </td>
+                <td style={S.td}>{u.projectCount ?? 0}</td>
+                <td style={S.td}>{u.sessionCount ?? 0}</td>
                 <td style={S.td}>{u.role === "admin" ? "—" : fmtDate(u.period_end)}</td>
                 <td style={S.td}>{fmtDate(u.last_login_at)}</td>
                 <td style={S.td}>

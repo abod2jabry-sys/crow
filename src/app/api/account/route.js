@@ -20,8 +20,11 @@ export async function GET(request) {
     const user = getSessionUser(request);
     if (!user) return NextResponse.json({ error: "سجّل دخولك أولاً." }, { status: 401 });
     const isAdmin = user.role === "admin";
+    const sessionCount = getDb()
+      .prepare("SELECT COUNT(*) n FROM sessions WHERE user_id = ? AND expires_at > ?")
+      .get(user.id, Date.now()).n;
     return NextResponse.json({
-      user: { name: user.name, email: user.email, role: user.role, createdAt: user.created_at },
+      user: { name: user.name, email: user.email, role: user.role, createdAt: user.created_at, sessionCount },
       subscription: isAdmin
         ? { plan: "admin", planLabel: "إدارة", status: "active", balance: null, videosUsed: null, videosQuota: null, periodEnd: null }
         : subscriptionSummary(user.id),
@@ -63,6 +66,17 @@ export async function POST(request) {
         return NextResponse.json({ error: "كلمة المرور الجديدة لازم تكون ٨ أحرف على الأقل." }, { status: 400 });
       }
       changePassword(user.id, body.next, request.cookies.get(SESSION_COOKIE)?.value);
+      return NextResponse.json({ ok: true });
+    }
+
+    // تسجيل الخروج من كل الأجهزة الأخرى (يبقي الجهاز الحالي).
+    if (body.op === "logoutOthers") {
+      const keep = request.cookies.get(SESSION_COOKIE)?.value;
+      const { createHash } = await import("crypto");
+      const keepHash = keep ? createHash("sha256").update(keep).digest("hex") : "";
+      getDb()
+        .prepare("DELETE FROM sessions WHERE user_id = ? AND token_hash != ?")
+        .run(user.id, keepHash);
       return NextResponse.json({ ok: true });
     }
 
