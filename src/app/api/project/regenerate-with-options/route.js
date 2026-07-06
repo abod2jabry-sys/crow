@@ -21,6 +21,7 @@ import { readFile, writeFile, rename } from "fs/promises";
 import { join } from "path";
 import { existsSync } from "fs";
 import { claudeChat, claudeVision } from "@/lib/claude";
+import { internalHeaders } from "@/lib/internal-key";
 import {
   computeOverlayPlan,
   MOTION_DEFAULT_SEC,
@@ -311,7 +312,7 @@ export async function POST(request) {
             fd.append("startTime", String(cap.startTime || 0));
             fd.append("duration", "2.5");
             fd.append("shelfOnly", "1");
-            const upRes = await fetch(`${baseUrl}/api/project/upload-broll`, { method: "POST", body: fd });
+            const upRes = await fetch(`${baseUrl}/api/project/upload-broll`, { method: "POST", headers: internalHeaders(), body: fd });
             const upData = await upRes.json();
             filename = upData.filename;
           } catch {}
@@ -383,7 +384,7 @@ export async function POST(request) {
           fd.append("startTime", String(cap.startTime || 0));
           fd.append("duration", String(Math.min(hit.duration || BROLL_DEFAULT_SEC, BROLL_DEFAULT_SEC)));
           fd.append("shelfOnly", "1");
-          const upRes = await fetch(`${baseUrl}/api/project/upload-broll`, { method: "POST", body: fd });
+          const upRes = await fetch(`${baseUrl}/api/project/upload-broll`, { method: "POST", headers: internalHeaders(), body: fd });
           const upData = await upRes.json();
           if (!upData.filename) continue;
           const segIdx = segments.findIndex((s) => cap.startTime >= s.start && cap.startTime <= s.end);

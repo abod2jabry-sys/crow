@@ -12,6 +12,7 @@ import { NextResponse } from "next/server";
 import { existsSync } from "fs";
 import { readFile } from "fs/promises";
 import { join } from "path";
+import { internalHeaders } from "@/lib/internal-key";
 
 const MAX_GAP = 0.2; // أقصى صمت مسموح بين الجمل
 
@@ -97,7 +98,7 @@ export async function POST(request) {
     const origin = new URL(request.url).origin;
     const res = await fetch(`${origin}/api/project/update-timeline`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: internalHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({ projectId, decisions: newDecisions, silences }),
     });
     const data = await res.json().catch(() => ({}));

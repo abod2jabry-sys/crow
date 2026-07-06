@@ -9,7 +9,8 @@
 // pipeline; this endpoint exposes the same screen as a generic helper.
 
 import { NextResponse } from "next/server";
-import { claudeVision } from "@/lib/claude";
+import { claudeVision, lightModel } from "@/lib/claude";
+import { internalHeaders } from "@/lib/internal-key";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -50,7 +51,7 @@ async function searchPexelsVideos(query, perPage = 6) {
 
 async function searchImagesFallback(query, baseUrl, limit = 6) {
   try {
-    const r = await fetch(`${baseUrl}/api/project/search-images?q=${encodeURIComponent(query)}&limit=${limit}`);
+    const r = await fetch(`${baseUrl}/api/project/search-images?q=${encodeURIComponent(query)}&limit=${limit}`, { headers: internalHeaders() });
     if (!r.ok) return [];
     const d = await r.json();
     return (d.results || []).map(im => ({
@@ -88,6 +89,7 @@ Rules:
       imageUrls: [thumbnailUrl],
       max_tokens: 120,
       temperature: 0,
+      model: lightModel(), // فحص relevance/رفض بسيط لصورة واحدة — Haiku يكفي
     });
     const m = (text || "").match(/\{[\s\S]*\}/);
     if (!m) return { relevance: 0.5, hasWomen: false, why: "parse-fail" };
@@ -117,46 +119,83 @@ export async function POST(request) {
     const reqUrl = new URL(request.url);
     const baseUrl = `${reqUrl.protocol}//${reqUrl.host}`;
 
-    // Stage 1: pull a SHORTLIST of candidates (≤ 6) from the appropriate
-    // source. We never run vision on more than 6 — beyond that the wait
-    // gets long and the marginal value drops fast.
-    const shortlist = mode === "image"
-      ? await searchImagesFallback(query, baseUrl, 6)
-      : await searchPexelsVideos(query, 6);
+    // جرّب عدة صيغ بحث (الأصلي → مبسّط → معزّز بالموضوع) بدل بحث واحد.
+    // كثير من لقطات Pexels لمفهوم معيّن إمّا فيها نساء (تُستبعد) أو تحت العتبة،
+    // فبحث واحد يستسلم بسرعة ويرجع "ولا واحدة تعبّر". عدة صيغ + مرشحون أكثر =
+    // فرصة أكبر للعثور على لقطة **معبّرة فعلاً**. الجودة تبقى مضمونة: نفس عتبة
+    // minRelevance ونفس فلتر النساء — لا نضيف لقطة عشوائية أبداً.
+    const desc = description || query;
 
-    if (shortlist.length === 0) {
+    const words = String(query).trim().split(/\s+/).filter(Boolean);
+    const topicWord = String(topic || "").trim().split(/\s+/).slice(0, 2).join(" ");
+    const variants = [query];
+    if (words.length > 2) variants.push(words.slice(0, 2).join(" "));         // أبسط → نتائج أوسع
+    if (topicWord && !String(query).toLowerCase().includes(topicWord.toLowerCase())) {
+      variants.push(`${words.slice(0, 2).join(" ")} ${topicWord}`);            // مربوط بموضوع الفيديو
+    }
+    const queryVariants = [...new Set(variants.map(v => v.trim()).filter(Boolean))];
+
+    let ranked = [];
+    let usedQuery = query;
+    let totalScanned = 0;
+    let bestEffort = null;   // أعلى مرشح (بلا نساء) عبر كل الصيغ — للحد الأخير
+    for (const q of queryVariants) {
+      const shortlist = mode === "image"
+        ? await searchImagesFallback(q, baseUrl, 12)
+        : await searchPexelsVideos(q, 15);
+      if (shortlist.length === 0) continue;
+      totalScanned += shortlist.length;
+      // vision-verify كل thumbnail بالتوازي (Anthropic Vision يتحمّل ذلك).
+      const verdicts = await Promise.all(
+        shortlist.map(c => visionScoreCandidate(c.thumbnail, desc, topic))
+      );
+      const scored = shortlist
+        .map((c, i) => ({ ...c, ...verdicts[i] }))
+        .filter(c => !c.hasWomen);   // النساء مستبعدات دائماً (قاعدة المستخدم)
+      // تتبّع أعلى مرشح عبر كل الصيغ (للحد الأخير لو لا شيء فوق العتبة)
+      for (const c of scored) {
+        if (!bestEffort || c.relevance > bestEffort.relevance) bestEffort = { ...c, usedQuery: q };
+      }
+      const r = scored
+        .filter(c => c.relevance >= minRelevance)
+        .sort((a, b) => b.relevance - a.relevance);
+      if (r.length > 0) { ranked = r; usedQuery = q; break; }   // أول صيغة تنجح
+    }
+
+    if (totalScanned === 0) {
       return NextResponse.json({ error: "no candidates", query, mode });
     }
 
-    // Stage 2: vision-verify each thumbnail in parallel. We keep parallel
-    // here (≤ 6 calls) because Anthropic Vision handles them fine and the
-    // user is waiting for an interactive answer.
-    const desc = description || query;
-    const verdicts = await Promise.all(
-      shortlist.map(c => visionScoreCandidate(c.thumbnail, desc, topic))
-    );
-
-    const ranked = shortlist
-      .map((c, i) => ({ ...c, ...verdicts[i] }))
-      // Drop any clip with women + low-relevance (< minRelevance) clips entirely.
-      .filter(c => !c.hasWomen && c.relevance >= minRelevance)
-      .sort((a, b) => b.relevance - a.relevance);
-
-    if (ranked.length === 0) {
+    if (ranked.length > 0) {
       return NextResponse.json({
-        error: "no_visual_match",
-        message: "ولا واحدة من اللقطات اللي رجعت من البحث تعبّر عن الموضوع — جرّب كلمات بحث ثانية",
-        query,
-        mode,
-        candidatesScanned: shortlist.length,
+        success: true,
+        pick: ranked[0],
+        alternates: ranked.slice(1, 4),
+        usedQuery,
+        candidatesScanned: totalScanned,
+      });
+    }
+
+    // حد أخير: لا لقطة فوق العتبة، لكن نأخذ **أقرب لقطة معبّرة** (بلا نساء) فوق حد
+    // أدنى معقول بدل ترك المستخدم بلا إضافة. ليست عشوائية — هي أعلى تطابق متاح،
+    // ومُعلَّمة lowConfidence ليعرضها الشات بصدق (تطابق منخفض / أقرب لقطة).
+    const LOW_FLOOR = 0.4;
+    if (bestEffort && bestEffort.relevance >= LOW_FLOOR) {
+      return NextResponse.json({
+        success: true,
+        pick: bestEffort,
+        usedQuery: bestEffort.usedQuery,
+        lowConfidence: true,
+        candidatesScanned: totalScanned,
       });
     }
 
     return NextResponse.json({
-      success: true,
-      pick: ranked[0],
-      alternates: ranked.slice(1, 4),
-      candidatesScanned: shortlist.length,
+      error: "no_visual_match",
+      message: "ولا واحدة من اللقطات اللي رجعت من البحث تعبّر عن الموضوع — جرّب كلمات بحث ثانية",
+      query,
+      mode,
+      candidatesScanned: totalScanned,
     });
   } catch (err) {
     return NextResponse.json({ error: err?.message || String(err) }, { status: 500 });

@@ -2,9 +2,10 @@ import { NextResponse } from "next/server";
 import { readFile, writeFile, stat } from "fs/promises";
 import { join } from "path";
 import { exec } from "child_process";
-import { suggestHeadline, proposeMotion, proposeUniformOverlays, splitLongSplitProposals, generateMotionCode } from "./ai-helpers";
+import { analyzeContextAndHeadlines, proposeMotion, proposeUniformOverlays, splitLongSplitProposals, generateMotionCode } from "./ai-helpers";
 import { getFontFamily, DEFAULT_FONT_ID } from "@/lib/fonts";
-import { claudeChat } from "@/lib/claude";
+import { claudeChat, lightModel } from "@/lib/claude";
+import { internalHeaders } from "@/lib/internal-key";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300; // 5 minutes max for render
@@ -252,7 +253,9 @@ async function detectSilences(projectDir, inputPath) {
 }
 
 // Step 3: Transcription — ElevenLabs Scribe v2 (user spec).
-// One bilingual call, native Arabic + English mixing, no vocab needed.
+// Bilingual (Arabic + English mixing), word-level timestamps.
+// ⚠️ Scribe v2 يسقط مقاطع كبيرة من الملفات الطويلة (>~90ث) → نقطّع الصوت لمقاطع
+// ~60ث ونفرّغ كل واحد ثم ندمج بإزاحة التوقيت، فيغطّي كل الفيديو (نفس المودل).
 // We keep Speechmatics dual-pass as a fallback if ElevenLabs is missing.
 async function transcribeAudio(projectDir) {
   const audioPath = join(projectDir, "audio.wav");
@@ -267,20 +270,44 @@ async function transcribeAudio(projectDir) {
   // languages, returns word-level timestamps natively.
   if (elevenLabsKey) {
     try {
-      console.log("[transcribe] Using ElevenLabs Scribe v2...");
-      const cmd = `curl -s -X POST "https://api.elevenlabs.io/v1/speech-to-text" \
-        -H "xi-api-key: ${elevenLabsKey}" \
-        -F "file=@${audioPath}" \
-        -F "model_id=scribe_v2" \
-        -F "tag_audio_events=false" \
-        -F "diarize=false" \
-        -F "timestamps_granularity=word"`;
-      const { stdout } = await runCmd(cmd);
-      const resp = JSON.parse(stdout || "{}");
-      if (resp.detail || resp.error) {
-        throw new Error(resp.detail || resp.error || "ElevenLabs error");
+      // ⚠️ Scribe v2 يسقط مقاطع كبيرة من الملفات الطويلة (٤ دقائق → ~نص الكلام
+      // فقط، فجوات ٣٠–٤٠ث). مثبت: نفس المقطع المعزول يُفرَّغ كاملاً. الحل: نقطّع
+      // الصوت لمقاطع ~٩٠ث بتداخل ٣ث، نفرّغ كل واحد عبر Scribe v2، ثم ندمج بإزاحة
+      // التوقيت — فيغطّي كل الفيديو مع بقاء نفس المودل.
+      const durOut = await runCmd(`ffprobe -v error -show_entries format=duration -of csv=p=0 "${audioPath}"`);
+      const audioDur = parseFloat((durOut.stdout || "").trim()) || 0;
+      const CHUNK = 60, OVERLAP = 3; // مقاطع أقصر = تغطية أكمل (Scribe يسقط في الطويل)
+      const chunkPath = join(projectDir, "_stt_chunk.wav");
+      const elevenChunk = async (startSec, durSec) => {
+        await runCmd(`ffmpeg -y -ss ${startSec.toFixed(3)} -t ${durSec.toFixed(3)} -i "${audioPath}" -ac 1 -ar 16000 "${chunkPath}" -loglevel error`);
+        const cmd = `curl -s -X POST "https://api.elevenlabs.io/v1/speech-to-text" -H "xi-api-key: ${elevenLabsKey}" -F "file=@${chunkPath}" -F "model_id=scribe_v2" -F "tag_audio_events=false" -F "diarize=false" -F "timestamps_granularity=word"`;
+        const { stdout } = await runCmd(cmd);
+        const resp = JSON.parse(stdout || "{}");
+        if (resp.detail || resp.error) throw new Error(resp.detail || resp.error || "ElevenLabs error");
+        // أزِح توقيت كل كلمة بمقدار بداية المقطع في الملف الأصلي.
+        return (resp.words || []).map((w) => (w.type === "word" && w.start != null)
+          ? { ...w, start: w.start + startSec, end: (w.end ?? w.start) + startSec }
+          : w);
+      };
+      let rw;
+      if (audioDur <= CHUNK + 8) {
+        console.log(`[transcribe] ElevenLabs Scribe v2 (single, ${audioDur.toFixed(0)}s)...`);
+        rw = await elevenChunk(0, audioDur || 3600);
+      } else {
+        const nChunks = Math.ceil(audioDur / CHUNK);
+        console.log(`[transcribe] ElevenLabs Scribe v2 (chunked ${nChunks}×, ${audioDur.toFixed(0)}s)...`);
+        const all = [];
+        for (let s = 0; s < audioDur; s += CHUNK) {
+          const st = s === 0 ? 0 : s - OVERLAP;
+          const d = Math.min(CHUNK + OVERLAP, audioDur - st);
+          if (d < 0.5) break;
+          all.push(...(await elevenChunk(st, d)));
+        }
+        // رتّب زمنياً + أزِل تكرار مناطق التداخل (نفس النص يبدأ خلال 0.5ث من السابق).
+        const wonly = all.filter((w) => w.type === "word" && w.start != null).sort((a, b) => a.start - b.start);
+        rw = wonly.filter((w, i) => !(i > 0 && (wonly[i - 1].text || "").trim() === (w.text || "").trim() && Math.abs(wonly[i - 1].start - w.start) < 0.5));
       }
-      const rw = resp.words || [];
+      await runCmd(`rm -f "${chunkPath}"`);
       // ElevenLabs returns "word" and "spacing"/"audio_event" entries.
       // We want only `type === "word"` (skip spaces, music tags, etc).
       // ElevenLabs-specific hallucination filter:
@@ -725,14 +752,31 @@ function detectWithinBlockRestart(block) {
   const keptContent = sigs.slice(lastJ).filter(s => s.length >= 2 && !_WBR_FILLER.has(s));
   if (keptContent.length < 3) return -1;
 
-  // truncated last take guard: if the block ends mid-word (ASR cutoff dash/
-  // ellipsis), the final restart is incomplete — skip; block-dedup handles it
+  // truncated last take guard: if the block ends mid-word the final restart is
+  // incomplete — skip; block-dedup handles it. A trailing DASH ("بتقد–") is a
+  // real ASR mid-word cutoff → always skip. A trailing ELLIPSIS ("تبعك...") is
+  // usually cosmetic punctuation; only skip when the final take is itself short
+  // (genuinely trailed off). Otherwise a complete sentence that ASR happened to
+  // end with "..." would never get its restart trimmed (شكوى المستخدم: جملة
+  // "من خلال بس فقط… من خلال فقط شات Claude…تبعك..." بقي تكرارها).
   const lastRaw = (words[words.length - 1].content || "").trim();
-  if (/[-–—]$/.test(lastRaw) || /(\.\.\.|…)$/.test(lastRaw)) return -1;
+  if (/[-–—]$/.test(lastRaw)) return -1;
+  if (/(\.\.\.|…)$/.test(lastRaw) && keptContent.length < 4) return -1;
 
   // unique-content guard: trimmed prefix must be ~subset of the kept take (pure
   // stutters). If the prefix carries distinct content not echoed later, it's a
   // list / real content → abort.
+  //
+  // الاستثناء (طلب المستخدم: تكرارات ملتصقة ما ينتبه لها): لو المرساة الغنية
+  // تكررت والأذيال بينها **مكسورة** (تنتهي بـ ـ/-/–/...) فهي محاولات retake مو
+  // قائمة، فالكلمات «الغريبة» مجرّد بقايا مكسورة → نرخّي الحارس ونقصّ للأخير.
+  // مثال: "لا حتى من الدوبامين اللي بتاخدها مسـ. لا حتى من الدوبامين اللي عم
+  // تاخده. لا حتى من الدوبامين اللي عم تاخذه من social media" → يبقى الأخير فقط.
+  const _broken = (w) => {
+    const t = (w || "").trim().replace(/[.،؟!]+$/u, "");
+    return /[ـ\-–—]$/u.test(t) || /(\.\.\.|…)$/u.test((w || "").trim());
+  };
+  const prefixHasBroken = words.slice(first, lastJ).some((x) => _broken(x.content));
   const keptSet = new Set(keptContent);
   const prefixContent = sigs.slice(first, lastJ).filter(s => s.length >= 2 && !_WBR_FILLER.has(s));
   let stray = 0;
@@ -740,8 +784,10 @@ function detectWithinBlockRestart(block) {
     const ok = keptSet.has(s) || [...keptSet].some(kk => kk.startsWith(s) || s.startsWith(kk));
     if (!ok) stray++;
   }
-  if (stray > 1) return -1;
+  if (stray > 1 && !prefixHasBroken) return -1;
 
+  // ملاحظة: الحفاظ على النفي القيادي (فلا/لا/ما) قبل نقطة القص يتم موحّداً في
+  // bakeWithinBlockTrims لكل المصادر (هذا الكاشف + AI [REPEAT_AT]).
   return lastJ;
 }
 function applyWithinBlockRestartTrim(blocks) {
@@ -833,7 +879,8 @@ ${blockTexts}
 ]`;
 
   try {
-    const content = await claudeChat(prompt, { temperature: 0.1, max_tokens: 8000 });
+    // تصحيح إملائي ميكانيكي بقواعد صريحة → الموديل الخفيف (Haiku) يكفي ويوفر ٦٦٪.
+    const content = await claudeChat(prompt, { temperature: 0.1, max_tokens: 8000, model: lightModel() });
     const jsonMatch = (content || "").match(/\[[\s\S]*\]/);
     if (!jsonMatch) return speechBlocks;
 
@@ -942,6 +989,13 @@ ${blockTexts}
 
 // ========== MULTI-PASS AI DEDUP SYSTEM ==========
 
+
+// تيك «مكسور»: المتكلم قطع الجملة في النص (ASR ينهيها بشرطة/تطويل/نقاط). نتجنّب
+// إبقاءه بدل تيك كامل لنفس الفكرة.
+function endsBrokenTake(txt) {
+  const t = (txt || "").trim();
+  return /[ـ\-–—]\s*[.،]?\s*$/u.test(t) || /(\.\.\.|…)\s*$/u.test(t);
+}
 
 // Safe programmatic pre-filter: exact duplicates + contained duplicates + tiny fragments
 function programmaticDedup(blocks) {
@@ -1315,6 +1369,13 @@ function programmaticDedup(blocks) {
       // Far blocks need lower overlap (they're clearly retakes)
       const threshold = distance <= 2 ? 0.80 : 0.65;
       if (overlapPct >= threshold) {
+        // لا تُبقِ تيكاً **مكسوراً** بدل تيك كامل (شكوى المستخدم: التيك المعاد
+        // الكامل انحذف وبقي فراغمنت مكسور). لو الأحدث j مكسور وi كامل → احذف j
+        // وأبقِ i (الأكمل)، وإلا الافتراضي: احذف الأقدم i وأبقِ الأحدث.
+        if (endsBrokenTake(blocks[j].text) && !endsBrokenTake(blocks[i].text)) {
+          results[j] = { status: "remove", reason: `تيك مكسور — أبقينا الأكمل بلوك ${i}` };
+          continue;
+        }
         results[i] = { status: "remove", reason: `تكرار ${Math.round(overlapPct*100)}% مع بلوك ${j}` };
         break;
       }
@@ -1378,6 +1439,89 @@ function programmaticDedup(blocks) {
     }
   }
 
+  // Pass 6: Anchor-based retake-cluster collapse (AI-INDEPENDENT safety net).
+  //
+  // Why this exists: when the speaker hammers the SAME sentence many times
+  // (disfluent retakes), the ASR transcribes the hard word differently each
+  // time ("يأسسلك" / "يؤصص" / "يأصيصلك") + spelling drift (السكتات/السكات,
+  // دقائق/دقايق). Pairwise text-similarity (Pass 2/4/5) then measures only
+  // 0.06–0.60 between TRUE duplicates and lets all of them survive — the user
+  // sees the same line 9× in the final cut. The robust signal is NOT pairwise:
+  // it's a recurring multi-token ANCHOR shared across ≥3 time-contiguous blocks.
+  //
+  // This is a safety net that works even when the AI cut-passes are unavailable
+  // (rate-limit/overload/no-credit), so the SaaS never ships a cut full of
+  // repeats. Tuned SAFE-FIRST: aggressive only on unmistakable hammering
+  // (≥5 members on one anchor); conservative on small clusters (3-4) — there it
+  // removes only broken fragments + near-identical completes, so a worked
+  // example / list that merely reuses vocabulary (different numbers, points)
+  // is preserved.
+  const STOP_TOK = new Set("يعني ممكن طبعا بس هو هي اللي الي وش ايش انا انت احنا هذا هاي هاد هيك كذا عشان علي في من مع كل لك لكم عم".split(/\s+/));
+  const contentTokens = (text) => {
+    const out = new Set();
+    for (const t of fuzzyTokens(text)) if (t.length >= 3 && !STOP_TOK.has(t)) out.add(t);
+    return out;
+  };
+  const isFrag = (text) => {
+    const t = (text || "").trim();
+    return /[–—…]\s*$|…/.test(t) || /[–—-]$/.test(t) || fuzzyTokens(t).length <= 4;
+  };
+  {
+    const GAP = 10;        // max seconds between successive cluster members
+    const MIN_MEMBERS = 3; // need ≥3 takes to call it a retake cluster
+    const keptIdx = blocks.map((_, i) => i).filter(i => results[i].status === "keep");
+    const done = new Set();
+    for (let a = 0; a < keptIdx.length; a++) {
+      const i = keptIdx[a];
+      if (done.has(i) || results[i].status !== "keep") continue;
+      if (contentTokens(blocks[i].text).size < 2) continue;
+      // grow a time-contiguous run of still-kept blocks
+      const run = [i];
+      let lastEnd = blocks[i].end;
+      for (let b = a + 1; b < keptIdx.length; b++) {
+        const j = keptIdx[b];
+        if (done.has(j) || results[j].status !== "keep") continue;
+        if (blocks[j].start - lastEnd > GAP) break;
+        run.push(j);
+        lastEnd = blocks[j].end;
+      }
+      if (run.length < MIN_MEMBERS) continue;
+      // recurring anchor = content tokens present in ≥ max(3, 50%) of members
+      const freq = new Map();
+      for (const m of run) for (const t of contentTokens(blocks[m].text)) freq.set(t, (freq.get(t) || 0) + 1);
+      const need = Math.max(3, Math.ceil(run.length * 0.5));
+      const anchor = new Set([...freq.entries()].filter(([, c]) => c >= need).map(([t]) => t));
+      if (anchor.size < 2) continue;
+      // members: ≥2 anchor tokens, OR broken fragment with ≥1 anchor token
+      const members = run.filter(m => {
+        const cm = contentTokens(blocks[m].text);
+        const hit = [...cm].filter(t => anchor.has(t)).length;
+        return hit >= 2 || (isFrag(blocks[m].text) && hit >= 1);
+      });
+      if (members.length < MIN_MEMBERS) continue;
+      // keep = LAST complete (non-fragment) member (last-take rule); else last
+      const complete = members.filter(m => !isFrag(blocks[m].text));
+      const pool = complete.length ? complete : members;
+      const keep = pool[pool.length - 1];
+      const keepTokens = contentTokens(blocks[keep].text);
+      const BIG = members.length >= 5; // unmistakable hammering
+      for (const m of members) {
+        done.add(m);
+        if (m === keep || results[m].status !== "keep") continue;
+        let drop = false;
+        if (isFrag(blocks[m].text)) drop = true;            // broken fragment — no payload
+        else if (BIG) drop = true;                          // big cluster — collapse all
+        else {
+          const cm = contentTokens(blocks[m].text);
+          const cover = cm.size ? [...cm].filter(t => keepTokens.has(t)).length / cm.size : 0;
+          drop = cover >= 0.7;                              // small cluster — only near-identical
+        }
+        if (drop) results[m] = { status: "remove", reason: `عنقود تيكات — الإبقاء على الأداء الأكمل (بلوك ${keep})` };
+      }
+      done.add(keep);
+    }
+  }
+
   return results;
 }
 
@@ -1396,6 +1540,11 @@ async function callAI(_apiKey, prompt) {
 // Step 4: Detect repetitions — Multi-Pass AI System
 async function detectRepetitions(projectDir, speechBlocks) {
   const apiKey = process.env.OPENROUTER_API_KEY;
+
+  // قصّ الإعادة الداخلية (المتكلم يبدأ الجملة ويعيدها داخل نفس البلوك) — يُحسب
+  // هنا أيضاً (idempotent: يتخطّى ما له internal_repeat_at) عشان يُطبَّق عند أي
+  // إعادة قص، مو فقط في خطوة التفريغ. هكذا إصلاح حارس الـ"..." يسري على الجميع.
+  applyWithinBlockRestartTrim(speechBlocks);
 
   // === STEP A: Safe programmatic dedup (exact duplicates only) ===
   const preDedup = programmaticDedup(speechBlocks);
@@ -1416,6 +1565,7 @@ async function detectRepetitions(projectDir, speechBlocks) {
   }));
 
   if (!apiKey) {
+    await removeDistantBlocks(projectDir, segments);
     bakeWithinBlockTrims(segments, speechBlocks);
     await writeFile(join(projectDir, "segments_decision.json"), JSON.stringify(segments, null, 2));
     return segments;
@@ -1609,6 +1759,10 @@ ${removedList}
   // === مراجعة شاملة نهائية (ك٤): «مخرج AI» يقرأ القص ككل في السياق الكامل ===
   segments = await holisticCutReview(projectDir, segments);
 
+  // حذف الأصوات البعيدة/الخافتة (طلب المستخدم): كلمة بلا معنى صوتها بعيد عن
+  // المايك (مثل "صفة واووا") — حتمي بقياس ذروة الصوت من audio.wav.
+  await removeDistantBlocks(projectDir, segments);
+
   const finalKeptCount = segments.filter(s => s.status === "keep").length;
   const finalRemovedCount = segments.filter(s => s.status === "remove").length;
   console.log(`[Step4] Final: kept ${finalKeptCount}, removed ${finalRemovedCount}`);
@@ -1626,6 +1780,40 @@ ${removedList}
 //   • ترجّع جملة مهمة/وصل اتحذفت غلط (مثل "بنيت skill … Claude").
 // بحراسة صارمة: ثقة ≥0.7، سقف ربع البلوكات، حماية الافتتاحية، عدم تجاوز 60%
 // حذف. إن فشل الاستدعاء → نرجّع القرارات كما هي (غير قاتل).
+// حذف البلوكات «بعيدة الصوت»: المتكلم يقول كلمة/كلمتين بصوت خافت بعيد عن المايك
+// (تمتمة/تردد) — معناها مفقود وصوتها يطلع أخفض بكثير من ذروة كلامه الطبيعي.
+// حتمي: نقيس ذروة الصوت (max_volume عبر ffmpeg volumedetect) للملف كله كمرجع،
+// ثم لكل بلوك مُبقى قصير (≤4 كلمات محتوى) نقيس ذروته؛ لو أخفض بـ≥8dB من المرجع
+// → خارج المايك → حذف. الحد على «القصير» فقط يضمن ألا نحذف كلاماً حقيقياً هادئاً.
+async function measurePeakDb(audioPath, ss, to) {
+  const r = await runCmd(`ffmpeg -hide_banner -nostats ${ss != null ? `-ss ${ss}` : ""} ${to != null ? `-to ${to}` : ""} -i "${audioPath}" -af volumedetect -vn -f null - 2>&1`);
+  const m = (r.stdout + r.stderr).match(/max_volume:\s*(-?\d+(?:\.\d+)?)\s*dB/);
+  return m ? parseFloat(m[1]) : null;
+}
+async function removeDistantBlocks(projectDir, segments) {
+  try {
+    const audioPath = join(projectDir, "audio.wav");
+    try { await stat(audioPath); } catch { return; } // no audio → skip
+    const refPeak = await measurePeakDb(audioPath); // whole-file loudest moment = normal speech peak
+    if (refPeak == null) return;
+    const DELTA = 8;            // dB below the reference peak to count as "distant"
+    const MAX_WORDS = 4;        // only short fragments are candidates (protect real quiet speech)
+    const wordCount = (t) => (t || "").replace(/[^؀-ۿ\sa-zA-Z]/g, " ").trim().split(/\s+/).filter(w => w.length >= 2).length;
+    for (const s of segments) {
+      if (s.status !== "keep") continue;
+      if (wordCount(s.text) > MAX_WORDS) continue;
+      if (!(s.end > s.start)) continue;
+      const peak = await measurePeakDb(audioPath, s.start, s.end);
+      if (peak == null) continue;
+      if (peak <= refPeak - DELTA) {
+        s.status = "remove";
+        s.reason = `صوت بعيد/خافت خارج المايك (ذروة ${peak.toFixed(1)}dB مقابل ${refPeak.toFixed(1)}dB)`;
+        console.log(`[DistantAudio] removed @${s.start?.toFixed?.(1)}s "${(s.text||'').slice(0,30)}" peak=${peak.toFixed(1)}dB ref=${refPeak.toFixed(1)}dB`);
+      }
+    }
+  } catch (e) { console.error("[DistantAudio] error:", e.message); }
+}
+
 async function holisticCutReview(projectDir, segments) {
   try {
     const total = segments.length;
@@ -1729,9 +1917,21 @@ function bakeWithinBlockTrims(decisions, speechBlocks) {
     if (d.status !== "keep") continue;
     let changed = false;
     if (d.internal_repeat_at && d.internal_repeat_at > d.start) {
+      let rep = d.internal_repeat_at;
+      // احفظ النفي القيادي (فلا/لا/ما…) الواقع مباشرة قبل نقطة القص — وإلا ينعكس
+      // المعنى ("فلا نستغرب" → "نستغرب"). يعالج كل المصادر (الكاشف + AI [REPEAT_AT]).
+      const blk = (speechBlocks || []).find((b) => (b.words || []).some((w) => Math.abs((w.start_time ?? -9) - rep) < 0.06));
+      if (blk) {
+        const ws = blk.words;
+        const idx = ws.findIndex((w) => Math.abs((w.start_time ?? -9) - rep) < 0.06);
+        if (idx > 0) {
+          const prev = (ws[idx - 1].content || "").trim().replace(/[.،؟!]+$/u, "");
+          if (/^(لا|فلا|ولا|ما|مو|مش|لن|لم|ليس)$/u.test(prev)) rep = ws[idx - 1].start_time;
+        }
+      }
       const blockDur = d.end - d.start;
-      const cut = d.internal_repeat_at - d.start;
-      if (blockDur > 0 && cut / blockDur <= 0.72) { d.start = d.internal_repeat_at; changed = true; }
+      const cut = rep - d.start;
+      if (blockDur > 0 && cut / blockDur <= 0.72) { d.start = rep; changed = true; }
     }
     if (d.trim_end_at && d.trim_end_at < d.end) { d.end = d.trim_end_at; changed = true; }
     if (changed) {
@@ -2288,11 +2488,12 @@ export async function POST(request) {
             meta.motionProposals = motionProposals;
           }
         } else {
-          // النمط ai: هوك + اقتراحات ذكية (بالتوازي).
-          [headlines, motionProposals] = await Promise.all([
-            suggestHeadline(projectId, segData5.segments),
-            proposeMotion(projectId, segData5.segments),
-          ]);
+          // النمط ai: استدعاء مدموج واحد (سياق + هدلاينات) بدل استدعاءين —
+          // أرخص وأسرع (round trip واحد). proposeMotion بعده يلتقط السياق
+          // من meta.videoContext (حارس analyzeVideoContext) بلا استدعاء إضافي.
+          const merged = await analyzeContextAndHeadlines(projectId, segData5.segments);
+          headlines = merged.headlines;
+          motionProposals = await proposeMotion(projectId, segData5.segments);
         }
         meta.headlines = headlines;
         meta.motionProposals = motionProposals;
@@ -2316,7 +2517,9 @@ export async function POST(request) {
           const proposalPriority = (p) => (p.type === "motion" ? 0 : p.type === "broll" ? 1 : 2);
           const dedupKey = (p) => p.chunkCount > 1
             ? `${p.segmentIndex}|c${p.chunkIndex}`
-            : String(p.segmentIndex);
+            : p.customStartTime != null
+              ? `${p.segmentIndex}|t${p.customStartTime}`   // توقيت صريح (فيديو أحادي الكتلة): كل وقت مفتاح مستقل
+              : String(p.segmentIndex);
           const ordered = [...validProposals]
             .map((p, idx) => ({ p, idx }))
             .sort((a, b) => proposalPriority(a.p) - proposalPriority(b.p) || a.idx - b.idx);
@@ -2345,16 +2548,17 @@ export async function POST(request) {
             "ضمان", "الضمان", "مجاناً", "مجانا", "مجانية", "ببلاش",
             "free", "discount", "offer", "guarantee", "price",
           ];
-          const isPriceSegment = (segIdx) => {
-            const s = segData5.segments[segIdx];
-            if (!s || !s.text) return false;
-            const t = (s.text || "").toLowerCase();
-            return PRICE_WORDS.some(w => t.includes(w));
+          // فيديو أحادي الكتلة: الموشن يحمل srcText = نص جملته الفعلية. نفحصه بدل
+          // نص المقطع الكامل (segments[0] يحوي كل الكلام بما فيه جمل الضمان، فيشيل
+          // كل موشن خطأً). الفيديو العادي: srcText=undefined → يرجع لنص المقطع.
+          const isPriceProposal = (p) => {
+            const txt = p.srcText != null ? p.srcText : (segData5.segments[p.segmentIndex]?.text || "");
+            return PRICE_WORDS.some(w => (txt || "").toLowerCase().includes(w));
           };
           const before = validProposals.length;
           validProposals = validProposals.filter(p => {
-            if (p.type === "motion" && isPriceSegment(p.segmentIndex)) {
-              console.log(`[Step5] Stripping motion on seg ${p.segmentIndex} — price/discount/guarantee segment (DiscountBanner handles it)`);
+            if (p.type === "motion" && isPriceProposal(p)) {
+              console.log(`[Step5] Stripping motion at t=${p.customStartTime ?? p.segmentIndex} — price/guarantee sentence (DiscountBanner handles it)`);
               return false;
             }
             return true;
@@ -2517,6 +2721,55 @@ export async function POST(request) {
             await writeFile(join(projectDir, "motion_codes.json"), JSON.stringify(motionCodes, null, 2));
           }
         }
+
+        // ⭐ توليد motion HTML داخل المعالجة (server-side). الموشن HTML كان يتولّد
+        // فقط عند فتح المحرر (auto-trigger client-side)؛ فلو رُندِر المشروع قبل فتحه
+        // — أو تغيّرت props — يقرأ الرندر HTML قديماً/مفقوداً فيطلع الموشن غائباً في
+        // الفيديو النهائي. نولّده هنا لكل موشن فيتطابق "التايم لاين == الرندر" دائماً.
+        try {
+          const reqUrlM = new URL(request.url);
+          const fwdBaseM = `${reqUrlM.protocol}//${reqUrlM.host}`;
+          let mGen = 0;
+          for (let mi = 0; mi < motionCodes.length; mi++) {
+            if (motionCodes[mi]?.type !== "motion") continue;
+            try {
+              // القوالب الحتمية أولاً (نفس مسار المحرّر m14): موشن من قوالب المستخدم
+              // الجاهزة + يُختم بـ template/templateProps فيُعدَّل نصه جراحياً. الـ AI
+              // (generate-motion-html) فقط fallback لو فشل القالب — لا يُخترع موشن حرّ.
+              let r = await fetch(`${fwdBaseM}/api/project/build-motion-template`, {
+                method: "POST",
+                headers: internalHeaders({ "Content-Type": "application/json" }),
+                body: JSON.stringify({ projectId, motionIndex: mi }),
+              });
+              if (!r.ok) {
+                r = await fetch(`${fwdBaseM}/api/project/generate-motion-html`, {
+                  method: "POST",
+                  headers: internalHeaders({ "Content-Type": "application/json" }),
+                  body: JSON.stringify({ projectId, motionIndex: mi }),
+                });
+              }
+              if (r.ok) mGen++;
+            } catch (e) { console.error(`[Step5] motion build failed @${mi}:`, e.message); }
+          }
+          console.log(`[Step5] Generated ${mGen} motion HTML server-side (render == preview).`);
+          // أعد قراءة motion_codes (generate-motion-html كتب htmlPath لكل موشن)
+          try {
+            motionCodes = JSON.parse(await readFile(join(projectDir, "motion_codes.json"), "utf-8"));
+          } catch {}
+          // حارس: أسقط أي موشن فشل توليد الـ HTML له (وإلا يظهر كليب موشن بلا أي
+          // حركة بالتايم لاين). نُبقي فقط ما له htmlPath + props فعليين.
+          {
+            const beforeM = motionCodes.length;
+            // الموشن صالح لو له htmlPath (سواء قالب templateProps أو AI props). بدونه
+            // فشل التوليد → كليب فاضي يُسقَط.
+            motionCodes = motionCodes.filter((mc) => mc.type !== "motion" || mc.htmlPath);
+            if (motionCodes.length !== beforeM) {
+              console.log(`[Step5] Dropped ${beforeM - motionCodes.length} empty motion(s) without HTML.`);
+              await writeFile(join(projectDir, "motion_codes.json"), JSON.stringify(motionCodes, null, 2));
+            }
+          }
+        } catch (e) { console.error("[Step5] motion HTML pass failed:", e.message); }
+
         meta.motionCodes = motionCodes;
         meta.currentStep = 6;
         meta.status = "ready";
@@ -2551,7 +2804,7 @@ export async function POST(request) {
         const fwdBase = `${reqUrl.protocol}//${reqUrl.host}`;
         const r = await fetch(`${fwdBase}/api/project/render-hyperframes`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: internalHeaders({ "Content-Type": "application/json" }),
           // إصلاح فجوة الرندر: اللوقو + الألوان + الإفكتات كانت تصل هنا من
           // العميل ثم تُسقَط — نمررها للرندر حتى تظهر بالفيديو النهائي
           // مثل المعاينة (القاعدة الذهبية: المعاينة == الرندر).

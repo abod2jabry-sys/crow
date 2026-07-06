@@ -16,11 +16,12 @@ import { join } from "path";
 import { exec } from "child_process";
 import { computeOverlayPlan, computeSplitRuns } from "@/lib/overlay-timing";
 import { buildLayerParts, buildSubCompositionHtml, computeTransitionPlan } from "@/lib/broll-layer";
-import { buildCaptionParts, buildCaptionSubCompositionHtml, computeHookHits } from "@/lib/caption-layer";
+import { buildCaptionParts, buildCaptionSubCompositionHtml, computeHookHits, hookWordCount } from "@/lib/caption-layer";
 import { HANDOFF_TIMING, HANDOFF_ZOOM_IN_LEAD, HANDOFF_SLIDE_PCT, HANDOFF_SCALE } from "@/lib/motion-handoff";
 import { FONTS, getFontFamily, DEFAULT_FONT_ID, GOOGLE_FONTS_URL } from "@/lib/fonts";
-import { ACCUM, stretchEmph, buildHookLines } from "@/lib/accum-hook";
+import { ACCUM, stretchEmph, buildHookLines, mergeFirstSentence } from "@/lib/accum-hook";
 import { sfxUrl } from "@/lib/sfx-library";
+import { renderToken } from "@/lib/internal-key";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 600;
@@ -95,7 +96,7 @@ const escapeHtml = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;"
 
 // Step B — generate master.html: a HyperFrames composition gluing cut.mp4
 // + AI motion iframes + caption/headline/broll overlays + audio.
-function buildMasterHtml({ projectId, totalSec, videoInfo, motionsPlan, brollsPlan, captions, headlines, headlineStyle, baseUrl, audioTracks, fontId, customFonts, captionStyle, hookStyle = 1, headlineYPosition = 0, headlineXPosition = 0, headlineScale = 1, icons = [], noHook = false, allSplit = false, logoUrl = null, logoPosition = "top-left", colorSettings = null, effectsSettings = null, backgroundOverlay = null }) {
+function buildMasterHtml({ projectId, totalSec, videoInfo, motionsPlan, brollsPlan, captions, headlines, headlineStyle, baseUrl, audioTracks, fontId, customFonts, captionStyle, hookStyle = 1, headlineYPosition = 0, headlineXPosition = 0, headlineScale = 1, icons = [], noHook = false, allSplit = false, logoUrl = null, logoPosition = "top-left", colorSettings = null, effectsSettings = null, backgroundOverlay = null, hook5 = null, hook6 = null, splitDropPct = 0.25 }) {
   const W = videoInfo.width || 1080;
   const H = videoInfo.height || 1920;
   // Resolve user-selected font. Custom uploaded fonts win over built-in
@@ -182,6 +183,10 @@ function buildMasterHtml({ projectId, totalSec, videoInfo, motionsPlan, brollsPl
       if (m.sceneVideo) {
         const embedSrc = `${baseUrl}/api/video?id=${projectId}&type=file&filename=cut.mp4`;
         src += `&embedSrc=${encodeURIComponent(embedSrc)}&embedBase=${m.startSec.toFixed(3)}&exact=1`;
+      } else if (m.bgVideo) {
+        // قالب فيه فيديو خلفية خاص (gold-price): exact=1 يجعل الـ shim يضبط
+        // currentTime فريم-بفريم (دقّة فريمية في الرندر). مصدره داخل القالب.
+        src += `&exact=1`;
       }
       return `<div id="motion-${i}" class="clip clip-motion" data-start="${m.startSec.toFixed(3)}" data-duration="${(m.endSec - m.startSec).toFixed(3)}" data-track-index="2" style="position:absolute;inset:0;z-index:30;">
   <iframe id="motion-${i}-iframe" src="${src}" style="position:absolute;inset:0;width:100%;height:100%;border:none;background:transparent;" sandbox="allow-scripts allow-same-origin"></iframe>
@@ -240,17 +245,18 @@ function buildMasterHtml({ projectId, totalSec, videoInfo, motionsPlan, brollsPl
 
   // أصوات hit لكلمات الهوك (لوك 1/2) — التوقيت من نفس مصدر مرئيات الطبقة.
   computeHookHits({ captions, noHook, hookStyle, captionStyle }).forEach((t) => {
-    captionBlocks.push(`<audio data-start="${t.toFixed(3)}" data-duration="0.30" data-track-index="24" data-volume="0.5" src="${sfxUrl("hit2.mp3", baseUrl)}"></audio>`);
+    captionBlocks.push(`<audio data-start="${t.toFixed(3)}" data-duration="0.30" data-track-index="24" data-volume="0.50" src="${sfxUrl("hit.wav", baseUrl)}"></audio>`);
   });
 
   // هوك لوك ٣: كلمات وسط الشاشة + صوت لكل كلمة (أوفرلاي خاص — خارج الطبقة
   // الموحّدة، يُترك كما هو بقرار الخطة). أول ٧ كلمات فقط.
   if (!noHook && hookStyle === 3 && captionStyle !== "dialogue" && captions && captions[0]) {
-    const hookWords = (captions[0].words || []).slice(0, 7);
+    const hookWords = (captions[0].words || []).slice(0, hookWordCount(captions[0].words));
     hookWords.forEach((w, wi) => {
       const next = hookWords[wi + 1];
       const start = w.globalStart ?? captions[0].startTime;
-      const end = next ? (next.globalStart ?? w.globalEnd) : (w.globalEnd ?? captions[0].endTime);
+      // آخر كلمة تبقى ظاهرة خلال ذيل الـfade (+0.25) فتنتهي الكلمات مع نهاية الشاشة.
+      const end = next ? (next.globalStart ?? w.globalEnd) : ((w.globalEnd ?? captions[0].endTime) + 0.25);
       if (start == null || end == null || end <= start) return;
       const id = `cap-hook3-${capCounter++}`;
       const wid = `${id}-w`;
@@ -259,7 +265,7 @@ function buildMasterHtml({ projectId, totalSec, videoInfo, motionsPlan, brollsPl
 </div>`);
       captionAnims.push(`tl.fromTo("#${wid}", { scale: 0.8, opacity: 0 }, { scale: 1, opacity: 1, duration: 0.14, ease: "power2.out", immediateRender: false }, ${start.toFixed(3)});`);
       // ف١٤: صوت (hit) مع كل كلمة في هوك الشاشة السوداء.
-      captionBlocks.push(`<audio data-start="${start.toFixed(3)}" data-duration="0.30" data-track-index="24" data-volume="0.5" src="${sfxUrl("hit2.mp3", baseUrl)}"></audio>`);
+      captionBlocks.push(`<audio data-start="${start.toFixed(3)}" data-duration="0.30" data-track-index="24" data-volume="0.50" src="${sfxUrl("hit.wav", baseUrl)}"></audio>`);
     });
   }
 
@@ -269,7 +275,7 @@ function buildMasterHtml({ projectId, totalSec, videoInfo, motionsPlan, brollsPl
   // م١٢ اللوك ٣: شاشة سوداء شفافة 45% فوق الفيديو طوال نافذة الهوك (أول ٧
   // كلمات) ثم تختفي. تُضاف مرة واحدة مع fade-in/out.
   if (!noHook && hookStyle === 3 && captions && captions[0] && (captions[0].words || []).length) {
-    const ws = (captions[0].words || []).slice(0, 7);
+    const ws = (captions[0].words || []).slice(0, hookWordCount(captions[0].words));
     const hs = ws[0].globalStart ?? captions[0].startTime ?? 0;
     const he = (ws[ws.length - 1].globalEnd ?? captions[0].endTime ?? hs + 1);
     const FADE = 0.25;
@@ -312,10 +318,10 @@ function buildMasterHtml({ projectId, totalSec, videoInfo, motionsPlan, brollsPl
         const end = next ? next.outStart : (w.outEnd ?? ce);
         const id = `crit-${mi}-w${wi}`;
         captionBlocks.push(`<div id="${id}" class="clip" data-start="${start.toFixed(3)}" data-duration="${Math.max(0.05, end - start).toFixed(3)}" data-track-index="4" style="position:absolute;top:41.7%;left:6%;right:6%;display:flex;align-items:center;justify-content:center;direction:rtl;z-index:26;">
-  <span id="${id}-s" style="display:inline-block;font-size:180px;font-weight:900;color:#fff;text-shadow:0 6px 30px rgba(0,0,0,0.95),0 2px 10px rgba(0,0,0,0.8);font-family:${fontFamily};white-space:nowrap;">${escapeHtml(w.content)}</span>
+  <span id="${id}-s" style="display:inline-block;font-size:120px;font-weight:900;color:#fff;text-shadow:0 6px 30px rgba(0,0,0,0.95),0 2px 10px rgba(0,0,0,0.8);font-family:${fontFamily};white-space:nowrap;">${escapeHtml(w.content)}</span>
 </div>`);
         captionAnims.push(`tl.fromTo("#${id}-s", { y: 25, opacity: 0, filter: "blur(3px)" }, { y: 0, opacity: 1, filter: "blur(0px)", duration: 0.18, ease: "power3.out", immediateRender: false }, ${start.toFixed(3)});`);
-        captionBlocks.push(`<audio data-start="${start.toFixed(3)}" data-duration="0.30" data-track-index="24" data-volume="0.45" src="${sfxUrl("hit2.mp3", baseUrl)}"></audio>`);
+        captionBlocks.push(`<audio data-start="${start.toFixed(3)}" data-duration="0.30" data-track-index="24" data-volume="0.50" src="${sfxUrl("hit.wav", baseUrl)}"></audio>`);
       });
     });
   }
@@ -331,7 +337,7 @@ function buildMasterHtml({ projectId, totalSec, videoInfo, motionsPlan, brollsPl
       const blockEnd = end + ACCUM.BLOCK_OUT;
 
       const linesHtml = accum.lines.map((line, li) => {
-        const basePx = cqhToPx(line.big ? ACCUM.FONT_BIG_CQH : ACCUM.FONT_SMALL_CQH).toFixed(1);
+        const basePx = (cqhToPx(line.big ? ACCUM.FONT_BIG_CQH : ACCUM.FONT_SMALL_CQH) * (accum.fontScale || 1)).toFixed(1);
         const spans = line.words.map((w, wi) => {
           const txt = w.emph ? stretchEmph(w.content) : w.content;
           const color = w.emph ? "#FFD700" : "#fff";
@@ -356,7 +362,7 @@ function buildMasterHtml({ projectId, totalSec, videoInfo, motionsPlan, brollsPl
           captionAnims.push(`tl.fromTo("#ah-${li}-${wi}", { opacity: 0, filter: "blur(8px)" }, { opacity: 1, filter: "blur(0px)", duration: ${ACCUM.WORD_FADE}, ease: "power2.out", immediateRender: false }, ${ws.toFixed(3)});`);
           captionAnims.push(`tl.fromTo("#ah-${li}-${wi}", { y: ${risePx.toFixed(1)} }, { y: 0, duration: ${riseDur.toFixed(3)}, ease: "power4.out", immediateRender: false }, ${ws.toFixed(3)});`);
           // SFX with each word (HF plays the <audio> at its data-start)
-          captionBlocks.push(`<audio data-start="${ws.toFixed(3)}" data-duration="0.30" data-track-index="24" data-volume="0.45" src="${sfxUrl("hit2.mp3", baseUrl)}"></audio>`);
+          captionBlocks.push(`<audio data-start="${ws.toFixed(3)}" data-duration="0.30" data-track-index="24" data-volume="0.50" src="${sfxUrl("hit.wav", baseUrl)}"></audio>`);
         });
       });
       // whole block leaves at once after the hook ends
@@ -372,9 +378,47 @@ function buildMasterHtml({ projectId, totalSec, videoInfo, motionsPlan, brollsPl
     }
   }
 
+  // ───── hookStyle 5: الشخص المعزول فوق B-roll + الجملة كلمة-بكلمة (mirrors
+  // LiveHook5Overlay) ─────. فيديو hook5.mp4 (مبنيّ مسبقاً) يغطّي الإطار خلال
+  // نافذة الهوك، والنص فوقه بنفس أحجام/توقيت المعاينة (cqh على مسرح H).
+  if (!noHook && hookStyle === 5 && hook5 && hook5.video) {
+    const dur5 = Number(hook5.durationSec) || 0;
+    if (dur5 > 0) {
+      captionBlocks.push(`<video id="hook5-vid" data-start="0" data-duration="${dur5.toFixed(3)}" data-track-index="3" muted playsinline src="${baseUrl}/api/video?id=${projectId}&type=file&filename=${encodeURIComponent(hook5.video)}" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:7;pointer-events:none;"></video>`);
+      const h5 = buildHookLines(mergeFirstSentence(captions));
+      if (h5) {
+        const fpx = (((9 * (h5.fontScale || 1)) / 100) * H).toFixed(1);
+        const words = h5.lines.flatMap((l) => l.words);
+        words.forEach((w, i) => {
+          if (w.outStart == null) return;
+          const next = words[i + 1];
+          const wEnd = next && next.outStart != null ? next.outStart : dur5;
+          if (wEnd <= w.outStart) return;
+          const color = w.emph ? "#FFD23F" : "#fff";
+          const id = `h5w-${i}`;
+          captionBlocks.push(`<div id="${id}" class="clip" data-start="${w.outStart.toFixed(3)}" data-duration="${(wEnd - w.outStart).toFixed(3)}" data-track-index="4" style="position:absolute;top:32%;left:0;right:0;display:flex;justify-content:center;padding:0 6%;direction:rtl;z-index:26;">
+  <span id="${id}-w" style="display:inline-block;font-weight:900;white-space:nowrap;font-size:${fpx}px;line-height:1.1;font-family:${fontFamily};color:${color};-webkit-text-stroke:1.5px rgba(0,0,0,0.6);paint-order:stroke fill;text-shadow:0 3px 16px rgba(0,0,0,0.65);">${escapeHtml(w.content)}</span>
+</div>`);
+          captionAnims.push(`tl.fromTo("#${id}-w", { scale: 0.8, opacity: 0 }, { scale: 1, opacity: 1, duration: 0.14, ease: "power2.out", immediateRender: false }, ${w.outStart.toFixed(3)});`);
+          captionBlocks.push(`<audio data-start="${w.outStart.toFixed(3)}" data-duration="0.30" data-track-index="24" data-volume="0.50" src="${sfxUrl("hit.wav", baseUrl)}"></audio>`);
+        });
+      }
+    }
+  }
+
+  // ───── hookStyle 6: تتبّع وجه — فيديو hook6.mp4 (مبنيّ مسبقاً) يغطّي الإطار
+  // خلال نافذة الهوك. الكابشن سطرين المضيء + الهايلايت يأتيان من الطبقة الموحّدة
+  // (caption-layer / buildCaptionParts) — نفس HTML للمعاينة والرندر، لا محاكاة.
+  if (!noHook && hookStyle === 6 && hook6 && hook6.video) {
+    const dur6 = Number(hook6.durationSec) || 0;
+    if (dur6 > 0) {
+      captionBlocks.push(`<video id="hook6-vid" data-start="0" data-duration="${dur6.toFixed(3)}" data-track-index="3" muted playsinline src="${baseUrl}/api/video?id=${projectId}&type=file&filename=${encodeURIComponent(hook6.video)}" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:7;pointer-events:none;"></video>`);
+    }
+  }
+
   // ستايل dialogue (م١٩) واللوكان ٣ و٤ بدون هدلاين. والنمطان الجديدان (noHook)
   // بدون هوك/هدلاين أصلاً. نُلغي الهدلاين.
-  if (captionStyle === "dialogue" || hookStyle === 3 || hookStyle === 4 || noHook) {
+  if (captionStyle === "dialogue" || hookStyle === 3 || hookStyle === 4 || hookStyle === 5 || noHook) {
     headlines = [];
   }
 
@@ -494,7 +538,8 @@ function buildMasterHtml({ projectId, totalSec, videoInfo, motionsPlan, brollsPl
   // السبلت المنفرد يبقى ينزل/يطلع كالعادة (القاعدة الأصلية محفوظة).
   const splitRuns = computeSplitRuns(brollsPlan);
   const splitShiftAnims = splitRuns.map((r) => {
-    const down = (H * 0.25).toFixed(2);
+    // #11: النزول من تحليل الوجه (meta.splitDropPct) بدل ٢٥٪ ثابتة — يتكيّف مع موضع الوجه.
+    const down = (H * (splitDropPct || 0.25)).toFixed(2);
     const startsAtVideoStart = r.startSec < 0.5;
     const endsAtVideoEnd = r.endSec >= totalSec - 0.1;
     // النزول: فوري لو السلسلة تبدأ من بداية الفيديو، وإلا تدريجي.
@@ -607,12 +652,16 @@ ${sfxBlocks}
       }
     }
   }
-  // Icon fade-in / fade-out tweens — match the live overlay's 0.2s ramps.
+  // Icon entrance (rise bottom→top, fast then slow) + fade — mirrors the live
+  // overlay (LiveIconsOverlay: ENTRANCE_SEC=0.6, RISE=7% of height, power3.out).
+  // GSAP manages centering via xPercent/yPercent so the y rise composes with it.
   ${(icons || []).map((ic, i) => {
     const start = +ic.time;
     const dur = +ic.duration;
     const FADE = 0.2;
-    return `tl.fromTo("#icon-${i}", { opacity: 0 }, { opacity: 1, duration: ${FADE}, immediateRender: false }, ${start.toFixed(3)});\n  tl.to("#icon-${i}", { opacity: 0, duration: ${FADE}, immediateRender: false }, ${(start + dur - FADE).toFixed(3)});`;
+    const ENTRANCE = 0.6;
+    const RISE = Math.round(((videoInfo && videoInfo.height) || 1920) * 0.07);
+    return `tl.fromTo("#icon-${i}", { opacity: 0, y: ${RISE}, xPercent: -50, yPercent: -50 }, { opacity: 1, y: 0, xPercent: -50, yPercent: -50, duration: ${ENTRANCE}, ease: "power3.out", immediateRender: false }, ${start.toFixed(3)});\n  tl.to("#icon-${i}", { opacity: 0, duration: ${FADE}, immediateRender: false }, ${(start + dur - FADE).toFixed(3)});`;
   }).join("\n  ")}
 
   tl.eventCallback("onUpdate", () => driveMotionIframes(tl.time()));
@@ -718,16 +767,22 @@ export async function POST(request) {
       headlineYPosition, headlineXPosition, headlineScale,
       icons, noHook, allSplit,
       logoUrl, logoPosition, colorSettings, effectsSettings, backgroundOverlay,
+      hook5: meta.hook5 || null,
+      hook6: meta.hook6 || null,
+      splitDropPct: meta.splitDropPct,
     });
-    await writeFile(indexPath, html, "utf-8");
+    // إلحاق توكن الرندر بكل روابط /api/video — Puppeteer بلا كوكي جلسة،
+    // والتوكن مربوط بهذا المشروع فقط (انظر middleware).
+    const withRt = (s) => s.split("/api/video?").join(`/api/video?rt=${renderToken(projectId)}&`);
+    await writeFile(indexPath, withRt(html), "utf-8");
     // طبقة البي رول الموحّدة — نفس buildLayerParts الذي يخدم معاينة المحرر،
     // بصيغة sub-composition يحمّلها master عبر data-composition-src.
     const layerParts = buildLayerParts({ projectId, brolls: brollsPlan, totalSec, mediaBase: baseUrl });
-    await writeFile(join(hfDir, "broll-layer.html"), buildSubCompositionHtml({
+    await writeFile(join(hfDir, "broll-layer.html"), withRt(buildSubCompositionHtml({
       parts: layerParts, totalSec,
       W: videoInfo.width || 1080, H: videoInfo.height || 1920,
       gsapSrc: `${baseUrl}/motion/hyperframes/lib/gsap.min.js`,
-    }), "utf-8");
+    })), "utf-8");
     // بند ١: طبقة الكابشن الموحّدة — نفس buildCaptionParts الذي يخدم معاينة
     // المحرر (/api/project/caption-layer)، بصيغة sub-composition بوحدات cqh
     // على مسرح W×H (container-type:size على جذرها).
@@ -740,11 +795,11 @@ export async function POST(request) {
         captions, motionCodes, segments, fps,
         captionStyle, hookStyle, noHook, fontFamily: capFontFamily,
       });
-      await writeFile(join(hfDir, "caption-layer.html"), buildCaptionSubCompositionHtml({
+      await writeFile(join(hfDir, "caption-layer.html"), withRt(buildCaptionSubCompositionHtml({
         parts: capParts, totalSec,
         W: videoInfo.width || 1080, H: videoInfo.height || 1920,
         gsapSrc: `${baseUrl}/motion/hyperframes/lib/gsap.min.js`,
-      }), "utf-8");
+      })), "utf-8");
     }
     await writeFile(join(hfDir, "hyperframes.json"), JSON.stringify({
       $schema: "https://hyperframes.heygen.com/schema/hyperframes.json",

@@ -12,6 +12,7 @@
 
 import { NextResponse } from "next/server";
 import { claudeChat } from "@/lib/claude";
+import { internalHeaders } from "@/lib/internal-key";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -129,7 +130,7 @@ async function searchPexelsPhotos(query, page, perPage) {
 async function searchImagesRouter(query, baseUrl, limit = 8) {
   // Reuse the existing search-images route (Wikipedia + Commons + Pexels Photos)
   try {
-    const r = await fetch(`${baseUrl}/api/project/search-images?q=${encodeURIComponent(query)}&limit=${limit}`);
+    const r = await fetch(`${baseUrl}/api/project/search-images?q=${encodeURIComponent(query)}&limit=${limit}`, { headers: internalHeaders() });
     if (!r.ok) return [];
     const d = await r.json();
     return (d.results || []).map((im, i) => ({
@@ -156,6 +157,9 @@ export async function POST(request) {
       excludeUrls = [],
       mode = "all",        // "all" | "video" | "image"
       smart = false,       // when true, fan out via AI-rephrased variants
+      exact = false,       // when true: literal English translation only (no raw
+                           // Arabic variant, no AI rephrase) — for a user-typed
+                           // query that must match exactly (e.g. هوك ٥ B-roll).
     } = body;
     if (!query) return NextResponse.json({ error: "query required" }, { status: 400 });
 
@@ -171,8 +175,8 @@ export async function POST(request) {
     // Build the variant list. For smart mode we ask Claude for fresh
     // angles — that's the "different results" button the user wanted.
     const variants = [englishQuery];
-    if (englishQuery !== query) variants.push(query); // also try the raw form for Wiki ar
-    if (smart) {
+    if (!exact && englishQuery !== query) variants.push(query); // raw form (skip for exact)
+    if (!exact && smart) {
       const extra = await aiRephrase(englishQuery, excludeUrls.length ? ["already-seen"] : []);
       for (const v of extra) {
         if (!variants.includes(v)) variants.push(v);
