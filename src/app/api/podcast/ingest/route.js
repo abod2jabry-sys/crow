@@ -12,6 +12,7 @@
 // clips.json + meta.json + progress.json + [source.<ext> للملف المرفوع]).
 
 import { NextResponse } from "next/server";
+import { getSessionUser } from "@/lib/auth";
 import { mkdir, writeFile, readFile, unlink } from "fs/promises";
 import { existsSync, createWriteStream } from "fs";
 import { join } from "path";
@@ -131,7 +132,7 @@ export async function POST(request) {
     }
 
     const meta = {
-      id, type: url ? "url" : "file",
+      id, ownerId: getSessionUser(request)?.id || null, type: url ? "url" : "file",
       url: url || null, sourcePath: sourcePath || null, fileName: fileName || null,
       title: title || "", createdAt: new Date().toISOString(), status: "processing",
     };

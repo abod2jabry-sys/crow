@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+import { denyIfNotOwner } from "@/lib/ownership";
+import { renderToken } from "@/lib/internal-key";
 import { readFile, stat } from "fs/promises";
 import { join } from "path";
 import { existsSync, createReadStream, statSync } from "fs";
@@ -19,6 +21,13 @@ export async function GET(request) {
 
   if (!existsSync(metaPath)) {
     return NextResponse.json({ error: "المشروع غير موجود" }, { status: 404 });
+  }
+
+  // توكن الرندر (Puppeteer) يفتح وسائط مشروعه فقط؛ غيره لازم مالك/أدمن.
+  const rt = searchParams.get("rt");
+  if (!(rt && rt === renderToken(projectId))) {
+    const denied = await denyIfNotOwner(NextResponse, request, projectId);
+    if (denied) return denied;
   }
 
   const meta = JSON.parse(await readFile(metaPath, "utf-8"));

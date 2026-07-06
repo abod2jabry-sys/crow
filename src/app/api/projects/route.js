@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+import { getSessionUser } from "@/lib/auth";
+import { denyIfNotOwner } from "@/lib/ownership";
 import { readFile, readdir, stat, rm } from "fs/promises";
 import { join } from "path";
 import { existsSync } from "fs";
@@ -8,8 +10,10 @@ export const dynamic = "force-dynamic";
 const PROJECTS_ROOT = join(process.cwd(), "projects");
 
 // GET /api/projects → list all projects (lightweight metadata only)
-export async function GET() {
+export async function GET(request) {
   try {
+    const user = getSessionUser(request);
+    if (!user) return NextResponse.json({ error: "سجّل دخولك أولاً." }, { status: 401 });
     if (!existsSync(PROJECTS_ROOT)) {
       return NextResponse.json({ projects: [] });
     }
@@ -52,6 +56,10 @@ export async function GET() {
               transcriptSnippet = sb.slice(0, 6).map(b => b.text).filter(Boolean).join(" ").slice(0, 220);
             }
           } catch {}
+
+          // الملكية: المستخدم يشوف مشاريعه فقط؛ الأدمن يشوف الكل
+          // (بما فيها القديمة بلا مالك).
+          if (user.role !== "admin" && meta.ownerId !== user.id) return null;
 
           return {
             id: meta.id || d.name,
@@ -99,6 +107,8 @@ export async function DELETE(request) {
     if (!existsSync(projectDir)) {
       return NextResponse.json({ error: "المشروع غير موجود" }, { status: 404 });
     }
+    const denied = await denyIfNotOwner(NextResponse, request, projectId);
+    if (denied) return denied;
     await rm(projectDir, { recursive: true, force: true });
     return NextResponse.json({ success: true, deleted: projectId });
   } catch (error) {

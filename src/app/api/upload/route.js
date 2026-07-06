@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { getSessionUser } from "@/lib/auth";
 import { writeFile, mkdir, rename, unlink } from "fs/promises";
 import { existsSync, createWriteStream } from "fs";
 import { join } from "path";
@@ -141,6 +142,7 @@ export async function POST(request) {
     const finalExt = inputPath.endsWith(".mp4") ? "mp4" : ext;
     const meta = {
       id: projectId,
+      ownerId: getSessionUser(request)?.id || null,
       fileName,
       fileSize,
       inputPath,

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { denyIfNotOwner } from "@/lib/ownership";
 import { readFile } from "fs/promises";
 import { join } from "path";
 import { existsSync, statSync } from "fs";
@@ -21,7 +22,18 @@ export async function GET(request) {
     return NextResponse.json({ error: "المشروع غير موجود" }, { status: 404 });
   }
 
-  const meta = JSON.parse(await readFile(metaPath, "utf-8"));
+  const denied = await denyIfNotOwner(NextResponse, request, projectId);
+  if (denied) return denied;
+
+  // meta.json أساسي — لو تعذّرت قراءته أو كان تالفاً، نرجّع خطأ ودّياً بدل أن
+  // ينهار المسار بـ 500 ويظهر للمستخدم أثر تقني.
+  let meta;
+  try {
+    meta = JSON.parse(await readFile(metaPath, "utf-8"));
+  } catch (e) {
+    console.error(`[project] meta.json unreadable for ${projectId}:`, e);
+    return NextResponse.json({ error: "تعذّر فتح المشروع. حاول لاحقاً." }, { status: 500 });
+  }
 
   // Gather all available data
   const result = { ...meta };
@@ -46,7 +58,13 @@ export async function GET(request) {
   for (const [filename, key] of files) {
     const path = join(projectDir, filename);
     if (existsSync(path)) {
-      result[key] = JSON.parse(await readFile(path, "utf-8"));
+      // قراءة دفاعية لكل ملف على حدة: لو تلف ملف واحد (نادر) نتخطّاه ونكمل،
+      // فلا يفشل فتح المشروع كله بسبب ملف واحد. المحرّر يتعامل مع غياب المفتاح.
+      try {
+        result[key] = JSON.parse(await readFile(path, "utf-8"));
+      } catch (e) {
+        console.error(`[project] ${filename} unreadable for ${projectId}, skipped:`, e);
+      }
     }
   }
 

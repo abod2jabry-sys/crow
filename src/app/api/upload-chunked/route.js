@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { getSessionUser } from "@/lib/auth";
 import { writeFile, mkdir, readdir, readFile, unlink, appendFile } from "fs/promises";
 import { existsSync, createReadStream, createWriteStream } from "fs";
 import { join } from "path";
@@ -33,7 +34,8 @@ export async function POST(request) {
 
       // Save initial meta
       await writeFile(join(projectDir, "meta.json"), JSON.stringify({
-        id: pid, fileName, fileSize, status: "uploading", currentStep: 0,
+        id: pid, ownerId: getSessionUser(request)?.id || null,
+        fileName, fileSize, status: "uploading", currentStep: 0,
         createdAt: new Date().toISOString(), mode,
       }, null, 2));
 

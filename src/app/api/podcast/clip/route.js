@@ -10,6 +10,7 @@
 // ننفّذ التأطير من الصفر عبر الوحدة المشتركة (تنزيل/قص → كشف متكلم → 9:16).
 
 import { NextResponse } from "next/server";
+import { getSessionUser } from "@/lib/auth";
 import { mkdir, writeFile, readFile, unlink, stat } from "fs/promises";
 import { existsSync } from "fs";
 import { join } from "path";
@@ -74,6 +75,7 @@ export async function POST(request) {
     const fileName = `${(clip.title || "مقطع بودكاست").slice(0, 60)}.mp4`;
     const projMeta = {
       id: projectId,
+      ownerId: getSessionUser(request)?.id || null,
       fileName,
       fileSize: st.size,
       inputPath,
