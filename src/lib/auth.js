@@ -56,6 +56,18 @@ export function setPassword(userId, password) {
     .run(bcrypt.hashSync(password, BCRYPT_COST), userId);
 }
 
+export function updateName(userId, name) {
+  getDb().prepare("UPDATE users SET name = ? WHERE id = ?").run(String(name).trim().slice(0, 100), userId);
+}
+
+// تغيير كلمة المرور من داخل الحساب: يقتل كل الجلسات الأخرى ويبقي الحالية.
+export function changePassword(userId, newPassword, keepToken) {
+  setPassword(userId, newPassword);
+  getDb()
+    .prepare("DELETE FROM sessions WHERE user_id = ? AND token_hash != ?")
+    .run(userId, keepToken ? sha256(keepToken) : "");
+}
+
 // ---------- الجلسات ----------
 
 export function createSession(userId, userAgent = "") {

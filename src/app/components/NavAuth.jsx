@@ -53,13 +53,14 @@ export default function NavAuth() {
       <a href="/upload" className="btn btn-primary btn-sm mac-hover shadow-glow">
         فيديو جديد ✨
       </a>
-      <span
-        className="nav-link"
-        title={user.email}
-        style={{ color: "var(--text-tertiary)", cursor: "default" }}
+      <a
+        href="/account"
+        className="nav-link mac-hover"
+        title="حسابي"
+        style={{ color: "var(--text-tertiary)" }}
       >
         {user.name || user.email}
-      </span>
+      </a>
       <button
         onClick={logout}
         className="nav-link mac-hover"
