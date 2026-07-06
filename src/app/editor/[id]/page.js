@@ -5,9 +5,11 @@ import { formatTime } from "./components/helpers";
 import IconBar from "./components/IconBar";
 import LeftPanel from "./components/LeftPanel";
 import AIChatPanel from "./components/AIChatPanel";
+import EditorTour from "./components/EditorTour";
 import VideoPlayer from "./components/VideoPlayer";
 import Timeline from "./components/Timeline";
 import { useEditorStore, useEditorPersistence } from "@/lib/editor-store";
+import { CREDIT_COSTS, spendCredits } from "@/lib/credits-client";
 
 export default function EditorPage({ params }) {
   const { id: projectId } = use(params);
@@ -126,6 +128,7 @@ export default function EditorPage({ params }) {
   // ─── م٢: ذاكرة الشات (تُحفظ على السيرفر فلا تضيع عند إعادة الفتح) ─────────
   const chatLoadedRef = useRef(false);
   const chatSaveTimerRef = useRef(null);
+  const chatSaveWarnedRef = useRef(false); // كي لا يتكرّر تنبيه فشل حفظ المحادثة
   // يمنع الـ auto-analyze من الانطلاق قبل اكتمال تحميل التاريخ (سباق).
   const [chatHistoryReady, setChatHistoryReady] = useState(false);
   useEffect(() => {
@@ -145,13 +148,28 @@ export default function EditorPage({ params }) {
     if (!projectId || !chatLoadedRef.current) return;
     if (chatSaveTimerRef.current) clearTimeout(chatSaveTimerRef.current);
     chatSaveTimerRef.current = setTimeout(() => {
-      // احفظ آخر 100 رسالة فقط (سقف معقول لحجم الملف).
+      // احفظ آخر 100 رسالة فقط (سقف معقول لحجم الملف). لا نبتلع الفشل بصمت:
+      // نعيد المحاولة مرة، ولو استمر الفشل ننبّه المستخدم مرّة واحدة (بلا تكرار).
       const toSave = aiMessages.slice(-100);
-      fetch(`/api/project/chat`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ projectId, messages: toSave }),
-      }).catch(() => {});
+      const saveChat = async (attempt = 0) => {
+        try {
+          const r = await fetch(`/api/project/chat`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ projectId, messages: toSave }),
+          });
+          if (!r.ok) throw new Error("status " + r.status);
+          chatSaveWarnedRef.current = false; // نجح الحفظ → اسمح بتنبيه مستقبلي
+        } catch (e) {
+          if (attempt < 1) { setTimeout(() => saveChat(attempt + 1), 1500); return; }
+          console.error("[chat] save failed:", e);
+          if (!chatSaveWarnedRef.current) {
+            chatSaveWarnedRef.current = true;
+            toast.error("تعذّر حفظ المحادثة تلقائياً — تحقّق من الاتصال.");
+          }
+        }
+      };
+      saveChat();
     }, 600);
     return () => { if (chatSaveTimerRef.current) clearTimeout(chatSaveTimerRef.current); };
   }, [aiMessages, projectId]);
@@ -207,9 +225,24 @@ export default function EditorPage({ params }) {
     : (previewVideoUrl ? outputToOriginal(currentTime) : rawVideoTime);
 
   // --- Undo/Redo ---
+  // LIFO order of array-snapshot undo actions (newest last): 'motion' | 'timeline'.
+  // The old code timestamped only motion entries and treated timeline items as
+  // "now", so a timeline edit always beat a more-recent motion delete. This
+  // explicit order log gives true LIFO across both stacks (so Ctrl+Z really
+  // undoes the LAST thing you did — including a just-deleted motion/broll).
+  const undoOrderRef = useRef([]);
+  const redoOrderRef = useRef([]);
+  // Always-fresh mirror of motionCodes so snapshots taken from handlers memoized
+  // on [projectId] (deletions, AI actions) capture the CURRENT array, never a
+  // stale closure value.
+  const motionCodesRef = useRef(null);
+  useEffect(() => { motionCodesRef.current = project?.motionCodes || null; }, [project?.motionCodes]);
   const pushUndo = useCallback((items) => {
-    setUndoStack(prev => [...prev.slice(-20), JSON.parse(JSON.stringify(items))]);
+    setUndoStack(prev => [...prev.slice(-49), JSON.parse(JSON.stringify(items))]); // deeper history (was 20)
     setRedoStack([]);
+    motionRedoStackRef.current = []; // new action invalidates ALL redo (both stacks)
+    undoOrderRef.current.push('timeline');
+    redoOrderRef.current = [];
   }, []);
 
   // === Motion-codes undo stack (transforms, broll moves, etc.) ===
@@ -223,14 +256,16 @@ export default function EditorPage({ params }) {
   const undoTickRef = useRef(0); // bumps each push so React picks up button enable/disable
   const [, forceUndoRender] = useState(0);
   const pushMotionUndo = useCallback(() => {
-    const mc = project?.motionCodes;
+    const mc = motionCodesRef.current;
     if (!Array.isArray(mc)) return;
     motionUndoStackRef.current.push({ ts: Date.now(), snapshot: JSON.parse(JSON.stringify(mc)) });
-    if (motionUndoStackRef.current.length > 30) motionUndoStackRef.current.shift();
-    motionRedoStackRef.current = []; // new action invalidates redo
+    if (motionUndoStackRef.current.length > 50) motionUndoStackRef.current.shift(); // deeper history (was 30)
+    motionRedoStackRef.current = []; setRedoStack([]); // new action invalidates ALL redo
+    undoOrderRef.current.push('motion');
+    redoOrderRef.current = [];
     undoTickRef.current++;
     forceUndoRender(undoTickRef.current);
-  }, [project?.motionCodes]);
+  }, []);
 
   // Persist a motionCodes array to disk (used by undo/redo so the render
   // sees the same state the UI just reverted to).
@@ -245,64 +280,74 @@ export default function EditorPage({ params }) {
   }, [projectId]);
 
   const handleUndo = useCallback(() => {
-    // Pick whichever stack has the most-recent action (LIFO across both).
-    const tlTop = undoStack.length > 0 ? Date.now() - 0 : -Infinity; // tl items don't carry ts; treat as oldest
-    const moTop = motionUndoStackRef.current.length > 0
-      ? motionUndoStackRef.current[motionUndoStackRef.current.length - 1].ts
-      : -Infinity;
+    // True LIFO: pop the most-recent action kind off the order log. Fall back to
+    // whichever stack is non-empty if the log is empty/desynced, then to the
+    // zundo settings history.
     let didSomething = false;
-    if (moTop > tlTop || (motionUndoStackRef.current.length > 0 && undoStack.length === 0)) {
-      // Restore motionCodes
+    const order = undoOrderRef.current;
+    let kind = order.length ? order[order.length - 1] : null;
+    if (!kind) kind = motionUndoStackRef.current.length ? 'motion' : (undoStack.length ? 'timeline' : null);
+    if (kind === 'motion' && motionUndoStackRef.current.length > 0) {
       const entry = motionUndoStackRef.current.pop();
-      const currentSnapshot = JSON.parse(JSON.stringify(project?.motionCodes || []));
+      const currentSnapshot = JSON.parse(JSON.stringify(motionCodesRef.current || []));
       motionRedoStackRef.current.push({ ts: Date.now(), snapshot: currentSnapshot });
       setProject(p => ({ ...p, motionCodes: entry.snapshot }));
       persistMotionCodes(entry.snapshot);
+      if (order.length) order.pop();
+      redoOrderRef.current.push('motion');
       didSomething = true;
-    } else if (undoStack.length > 0) {
+    } else if (kind === 'timeline' && undoStack.length > 0) {
       const prev = undoStack[undoStack.length - 1];
       setRedoStack(r => [...r, JSON.parse(JSON.stringify(timelineItems))]);
       setUndoStack(s => s.slice(0, -1));
       setTimelineItems(prev);
       setHasUnsavedChanges(true);
+      if (order.length) order.pop();
+      redoOrderRef.current.push('timeline');
       didSomething = true;
     }
-    const t = useEditorStore.temporal.getState();
-    if (t.pastStates.length > 0 && !didSomething) {
-      t.undo();
-      didSomething = true;
+    if (!didSomething) {
+      const t = useEditorStore.temporal.getState();
+      if (t.pastStates.length > 0) { t.undo(); didSomething = true; }
     }
     undoTickRef.current++;
     forceUndoRender(undoTickRef.current);
     if (didSomething) toast.info("↩️ تراجع");
-  }, [undoStack, timelineItems, project?.motionCodes, persistMotionCodes]);
+    else toast.info("ما في شي أتراجع عنه");
+  }, [undoStack, timelineItems, persistMotionCodes]);
 
   const handleRedo = useCallback(() => {
     let didSomething = false;
-    if (motionRedoStackRef.current.length > 0) {
+    const order = redoOrderRef.current;
+    let kind = order.length ? order[order.length - 1] : null;
+    if (!kind) kind = motionRedoStackRef.current.length ? 'motion' : (redoStack.length ? 'timeline' : null);
+    if (kind === 'motion' && motionRedoStackRef.current.length > 0) {
       const entry = motionRedoStackRef.current.pop();
-      const currentSnapshot = JSON.parse(JSON.stringify(project?.motionCodes || []));
+      const currentSnapshot = JSON.parse(JSON.stringify(motionCodesRef.current || []));
       motionUndoStackRef.current.push({ ts: Date.now(), snapshot: currentSnapshot });
       setProject(p => ({ ...p, motionCodes: entry.snapshot }));
       persistMotionCodes(entry.snapshot);
+      if (order.length) order.pop();
+      undoOrderRef.current.push('motion');
       didSomething = true;
-    } else if (redoStack.length > 0) {
+    } else if (kind === 'timeline' && redoStack.length > 0) {
       const next = redoStack[redoStack.length - 1];
       setUndoStack(s => [...s, JSON.parse(JSON.stringify(timelineItems))]);
       setRedoStack(r => r.slice(0, -1));
       setTimelineItems(next);
       setHasUnsavedChanges(true);
+      if (order.length) order.pop();
+      undoOrderRef.current.push('timeline');
       didSomething = true;
     }
-    const t = useEditorStore.temporal.getState();
-    if (t.futureStates.length > 0 && !didSomething) {
-      t.redo();
-      didSomething = true;
+    if (!didSomething) {
+      const t = useEditorStore.temporal.getState();
+      if (t.futureStates.length > 0) { t.redo(); didSomething = true; }
     }
     undoTickRef.current++;
     forceUndoRender(undoTickRef.current);
     if (didSomething) toast.info("↪️ إعادة");
-  }, [redoStack, timelineItems, project?.motionCodes, persistMotionCodes]);
+  }, [redoStack, timelineItems, persistMotionCodes]);
 
   // Convert original time → output (cut) time
   const originalToOutput = useCallback((origTime) => {
@@ -490,12 +535,13 @@ export default function EditorPage({ params }) {
   const handleSaveAndRebuildRef = useRef(null);
   const handleDeleteBroll = useCallback(async (motionIndex) => {
     try {
+      pushMotionUndo(); // snapshot BEFORE delete so Ctrl+Z brings the clip back
       const res = await fetch("/api/project/update-broll", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ projectId, motionIndex, action: "delete" })
       });
       const j = await res.json();
-      if (j.error) { toast.error("فشل الحذف: " + j.error); return; }
+      if (j.error) { console.error("[delete] ", j.error); toast.error("تعذّر حذف اللقطة. حاول مرة ثانية."); return; }
       toast.success("تم حذف اللقطة");
       const data = await fetch(`/api/project?id=${projectId}`).then(r => r.json());
       setProject(data);
@@ -508,8 +554,8 @@ export default function EditorPage({ params }) {
       setPreviewVideoUrl(null);
       // Trigger preview rebuild via ref (handleSaveAndRebuild defined later)
       try { if (handleSaveAndRebuildRef.current) await handleSaveAndRebuildRef.current(); } catch(e) {}
-    } catch(e) { toast.error("فشل الحذف: " + e.message); }
-  }, [projectId]);
+    } catch(e) { console.error("[delete] ", e); toast.error("تعذّر حذف اللقطة. حاول مرة ثانية."); }
+  }, [projectId, pushMotionUndo]);
 
   // Listen for "hf:project-changed" — fired by overlays (motion HTML
   // generation, caption design generation) after they mutate
@@ -605,6 +651,16 @@ export default function EditorPage({ params }) {
       });
       const data = await res.json();
       if (data.error) throw new Error(data.error);
+      // أعد حساب الساوند إفكت من مواضع الموشن/البيرول الجديدة بعد القص — عشان
+      // تبقى الأصوات (motion-in/out, hit, whoosh) **متزامنة مع الموشن** أينما
+      // تحرّك. auto-sfx يحسب من نفس مصدر توقيت الموشن (computeOverlayPlan) على
+      // الـ segments المحدّثة، ويحتفظ برفوعات المستخدم اليدوية (auto:false).
+      try {
+        await fetch("/api/project/auto-sfx", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ projectId }),
+        });
+      } catch {}
       setVideoKey(Date.now());
       setHasUnsavedChanges(false);
       setLastSaved(Date.now());
@@ -712,6 +768,10 @@ export default function EditorPage({ params }) {
       seen.add(key);
       return true;
     });
+    // Snapshot motionCodes ONCE before an AI turn that changes motion/broll, so a
+    // single Ctrl+Z reverts everything the AI added/removed/replaced this turn.
+    const MOTION_MUTATING = new Set(["add_motion","add_broll_pexels","add_image","add_broll","remove_motion","remove_broll","regenerate_motion","replace_broll","edit_motion_text"]);
+    if (actions.some(a => MOTION_MUTATING.has(a?.type))) pushMotionUndo();
     for (const action of actions) {
       switch (action.type) {
         case "set_type": updateSegment(action.segmentId, "type", action.value); break;
@@ -753,6 +813,14 @@ export default function EditorPage({ params }) {
                 body: JSON.stringify({ projectId, motionIndex: addData.motionIndex }),
               });
             } catch(e) { /* non-fatal — overlay will retry */ }
+            // موشن مضاف عبر الشات لازم ياخذ الوش/هت مثل باقي الموشنات.
+            try {
+              await fetch("/api/project/auto-sfx", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ projectId }),
+              });
+            } catch(e) { /* non-fatal */ }
             const d = await fetch(`/api/project?id=${projectId}`).then(r=>r.json());
             setProject(d);
             try { await handleSaveAndRebuild(); } catch(e) {}
@@ -769,7 +837,9 @@ export default function EditorPage({ params }) {
             const q = action.query;
             if (!q) { resultParts.push("❌ يجب توفير اسم الشخصية / التطبيق"); break; }
             const seg = (project?.segmentData?.segments || [])[action.segmentIndex];
-            const time = seg?.start ?? action.time ?? 0;
+            // فضّل الوقت الصريح من الشات (لحظة اللقطة المقصودة) قبل بداية المقطع —
+            // وإلا الصورة تروح لبداية المقطع (الهوك) بالفيديو أحادي الكتلة.
+            const time = action.time != null ? action.time : (seg?.start ?? 0);
 
             // 1) Try the user's gallery first.
             resultParts.push(`📚 جاري فحص المعرض عن "${q}"…`);
@@ -927,7 +997,9 @@ export default function EditorPage({ params }) {
             try { await handleSaveAndRebuild(); } catch(e) {}
 
             seekTo(time);
-            resultParts.push(`✅ بي رول مطابق (${(hit.relevance*100).toFixed(0)}%) من Pexels عند ${time.toFixed(1)}ث`);
+            resultParts.push(vd.lowConfidence
+              ? `⚠️ ما لقيت تطابق قوي — أضفت أقرب لقطة متاحة (${(hit.relevance*100).toFixed(0)}%) عند ${time.toFixed(1)}ث. بدّلها بكلمات بحث ثانية لو ما عجبتك.`
+              : `✅ بي رول مطابق (${(hit.relevance*100).toFixed(0)}%) من Pexels عند ${time.toFixed(1)}ث`);
           } catch (e) { resultParts.push("❌ فشل: " + e.message); }
           break;
         case "add_broll":
@@ -938,6 +1010,9 @@ export default function EditorPage({ params }) {
             }
             const time = action.time || 0;
             const duration = action.duration || 5;
+            // توليد بيرول AI = أثقل عملية كردت — خصم قبل الإطلاق.
+            const brollCredit = await spendCredits(CREDIT_COSTS.brollAI, "broll-ai");
+            if (!brollCredit.ok) { resultParts.push(`❌ رصيد الكردت غير كافٍ لتوليد بيرول AI — يحتاج ${CREDIT_COSTS.brollAI} كردت.`); break; }
             resultParts.push(`⏳ جاري توليد بي رول بالـ AI: "${action.description.substring(0, 60)}..." عند ${time.toFixed(1)}ث`);
 
             // Trigger AI generation (Runway/Kie)
@@ -1079,6 +1154,8 @@ export default function EditorPage({ params }) {
                 if (d < bestDist) { bestDist = d; bestIdx = i; }
               });
               if (bestIdx < 0) { resultParts.push("❌ ما لقيت موشن عند هذا الوقت"); setRegenerating(false); break; }
+              const motionCredit = await spendCredits(CREDIT_COSTS.motionAI, "motion-regen");
+              if (!motionCredit.ok) { resultParts.push(`❌ رصيد الكردت غير كافٍ — يحتاج ${CREDIT_COSTS.motionAI} كردت.`); setRegenerating(false); break; }
               const r = await fetch("/api/project/regenerate-motion", {
                 method: "POST", headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ projectId, motionIndex: bestIdx, newDescription: action.newDescription }),
@@ -1109,6 +1186,8 @@ export default function EditorPage({ params }) {
               if (d < bestDist) { bestDist = d; bestIdx = i; }
             });
             if (bestIdx < 0) { resultParts.push("❌ ما لقيت بي رول عند هذا الوقت"); break; }
+            const pexelsCredit = await spendCredits(CREDIT_COSTS.brollPexels, "broll-replace");
+            if (!pexelsCredit.ok) { resultParts.push(`❌ رصيد الكردت غير كافٍ — يحتاج ${CREDIT_COSTS.brollPexels} كردت.`); break; }
             const r = await fetch("/api/project/replace-broll", {
               method: "POST", headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ projectId, motionIndex: bestIdx, newKeywords: action.keywords || "relevant scene" }),
@@ -1141,11 +1220,21 @@ export default function EditorPage({ params }) {
               method: "POST", headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ projectId, motionIndex: bestIdx, find: action.find, replace: action.replace, newText: action.newText }),
             });
-            const rd = await r.json();
-            if (rd.error) { resultParts.push("⚠️ " + rd.error); break; }
+            let rd = await r.json();
+            // الموشن المولّد بالـ AI ليس قالباً → edit-motion-text يرفضه؛ نعيد المحاولة
+            // على مسار الموشن الـ AI (يحدّث props ويعيد توليد motion_N.html).
+            if (rd.error && (action.newText || action.replace)) {
+              const r2 = await fetch("/api/project/edit-motion", {
+                method: "POST", headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ projectId, motionIndex: bestIdx, newText: action.newText || action.replace }),
+              });
+              const rd2 = await r2.json();
+              if (!rd2.error) rd = { wordsText: action.newText || action.replace };
+              else { resultParts.push("⚠️ " + (rd2.error || rd.error)); break; }
+            } else if (rd.error) { resultParts.push("⚠️ " + rd.error); break; }
             const proj = await fetch(`/api/project?id=${projectId}`).then(x => x.json()); setProject(proj);
             window.dispatchEvent(new CustomEvent("hf:project-changed"));
-            resultParts.push(`✅ عدّلت نص الموشن إلى: «${rd.wordsText || ""}»`);
+            resultParts.push(`✅ عدّلت نص الموشن إلى: «${rd.wordsText || action.newText || ""}»`);
           } catch(e) { resultParts.push("❌ فشل تعديل نص الموشن: " + e.message); }
           break;
         }
@@ -1326,7 +1415,7 @@ export default function EditorPage({ params }) {
       }
     }
     return resultParts;
-  }, [projectId, timelineItems, project, updateSegment, seekTo, handleSplitAtTime, setCaptionStyle, setHeadlineStyle, setFontId, handleUndo, handleRedo, highlightSegment, captionStyle, hookStyle, headlineYPosition, headlineStyle, logoUrl, logoPosition, handleSaveAndRebuild]);
+  }, [projectId, timelineItems, project, updateSegment, seekTo, handleSplitAtTime, setCaptionStyle, setHeadlineStyle, setFontId, handleUndo, handleRedo, highlightSegment, captionStyle, hookStyle, headlineYPosition, headlineStyle, logoUrl, logoPosition, handleSaveAndRebuild, pushMotionUndo]);
 
   // --- AI Command (Streaming) ---
   // Cancel support: lets the user abort the current AI turn mid-stream
@@ -1508,7 +1597,13 @@ export default function EditorPage({ params }) {
 
         // Build final message
         const allParts = [];
-        if (textBeforeJson) allParts.push(textBeforeJson);
+        // textBeforeJson = كلام الـ AI قبل تنفيذ الأكشن (غالباً متفائل: "ضفت
+        // لقطة..."). لو نُفّذت أكشنات وكلها فشلت (❌ بلا أي ✅) لا نعرض هذا
+        // الوعد — يكون نجاحاً كاذباً. نكتفي بنتيجة التنفيذ الصادقة (resultParts).
+        const hasSuccess = resultParts.some(p => p.includes("✅"));
+        const hasFailure = resultParts.some(p => p.includes("❌"));
+        const actionsFailed = executedActions.length > 0 && hasFailure && !hasSuccess;
+        if (textBeforeJson && !actionsFailed) allParts.push(textBeforeJson);
         allParts.push(...resultParts);
         const finalText = allParts.join("\n") || (executedActions.length > 0 ? `✅ تم تنفيذ ${executedActions.length} أكشن` : fullText);
 
@@ -1619,11 +1714,11 @@ export default function EditorPage({ params }) {
               toast.success("تم التصدير بنجاح! 🎬");
               setRendering(false); clearInterval(interval);
             } else if (data.status === 'failed') {
-              toast.error("فشل التصدير"); setRendering(false); clearInterval(interval);
+              toast.error("تعذّر إنشاء الفيديو. اضغط «تصدير» مرة ثانية للمحاولة."); setRendering(false); clearInterval(interval);
             }
           }
         } catch(e) {}
-      }, 2000);
+      }, 3500);
     }
     return () => clearInterval(interval);
   }, [rendering, projectId]);
@@ -1644,11 +1739,11 @@ export default function EditorPage({ params }) {
               toast.success("تم المعاينة! الفيديو تحدث تلقائيا");
               setPreviewRendering(false); clearInterval(interval);
             } else if (data.status === 'failed') {
-              toast.error("فشلت المعاينة"); setPreviewRendering(false); clearInterval(interval);
+              toast.error("تعذّرت المعاينة. حاول مرة ثانية."); setPreviewRendering(false); clearInterval(interval);
             }
           }
         } catch(e) {}
-      }, 2000);
+      }, 3500);
     }
     return () => clearInterval(interval);
   }, [previewRendering, projectId]);
@@ -1692,6 +1787,17 @@ export default function EditorPage({ params }) {
     const video = videoRef.current;
     if (!video) return;
     let intervalId = null;
+    // خفّة الأداء: منطق قفز المقاطع يبقى 30fps (سلاسة)، لكن تحديث حالة React
+    // (الذي يعيد رسم الكابشن/الموشن/المؤشّر) نخنقه لـ~15fps أثناء التشغيل —
+    // غير محسوس للعين لكنه ينصّف إعادة الرسم. عند الإيقاف/السحب نحدّث فوراً.
+    let lastStateTick = 0;
+    const commitTime = (outT, rawT) => {
+      const now = performance.now();
+      if (!video.paused && now - lastStateTick < 66) return;
+      lastStateTick = now;
+      setCurrentTime(outT);
+      setRawVideoTime(rawT);
+    };
     const update = () => {
       const raw = video.currentTime;
       const segs = project?.segmentData?.segments;
@@ -1714,15 +1820,14 @@ export default function EditorPage({ params }) {
             video.currentTime = next.start;
             return;
           } else {
-            video.pause();
+            // لوب: وصلنا نهاية الفيديو أثناء التشغيل → أعِد من بداية أول مقطع واستمر.
+            video.currentTime = segs[0]?.start ?? 0;
             return;
           }
         }
-        setCurrentTime(origToOutRef.current(raw));
-        setRawVideoTime(raw); // ORIGINAL time — used for transcript/timeline sync
+        commitTime(origToOutRef.current(raw), raw); // ORIGINAL time — used for transcript/timeline sync
       } else {
-        setCurrentTime(raw);
-        setRawVideoTime(raw);
+        commitTime(raw, raw);
       }
       lastTimeRef.current = raw;
     };
@@ -1798,10 +1903,9 @@ export default function EditorPage({ params }) {
     const handler = (e) => {
       if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') return;
       const v = videoRef.current;
-      if (e.code === 'Space') {
-        e.preventDefault();
-        if (v) v.paused ? v.play() : v.pause();
-      }
+      // المسطرة (Space) و J/K/L يملكها معالج التايم لاين (Timeline.jsx) وحده —
+      // يحسب وقت الإخراج بدقّة. أُزيلت من هنا لمنع تبديل مزدوج كان يُشغّل الفيديو
+      // ثم يوقفه في نفس الضغطة فيبدو وكأن المسطرة معطّلة.
       if (e.code === 'ArrowLeft') {
         e.preventDefault();
         if (v) v.currentTime = Math.max(0, v.currentTime - 5);
@@ -1811,12 +1915,6 @@ export default function EditorPage({ params }) {
         if (v) v.currentTime += 5;
       }
       if (e.code === 'KeyC') { e.preventDefault(); handleSplitAtTime(effectiveOriginalTime); }
-      if (e.code === 'KeyJ') {
-        if (v) v.currentTime = Math.max(0, v.currentTime - 10);
-      }
-      if (e.code === 'KeyL') {
-        if (v) v.currentTime += 10;
-      }
       if ((e.ctrlKey || e.metaKey) && e.code === 'KeyS') { e.preventDefault(); handleSaveTimeline(); }
       if ((e.ctrlKey || e.metaKey) && e.code === 'KeyZ' && !e.shiftKey) { e.preventDefault(); handleUndo(); }
       if ((e.ctrlKey || e.metaKey) && (e.code === 'KeyY' || (e.shiftKey && e.code === 'KeyZ'))) { e.preventDefault(); handleRedo(); }
@@ -1983,7 +2081,7 @@ export default function EditorPage({ params }) {
       </div>
 
       {/* AI Chat — always visible, right side (طلب المستخدم: أعرض) */}
-      <div style={{ display: "flex", flexDirection: "column", width: "370px", minWidth: "320px", borderRight: "1px solid var(--border)", background: "var(--bg-secondary)", overflow: "hidden", flexShrink: 0 }}>
+      <div data-tour="chat" style={{ display: "flex", flexDirection: "column", width: "370px", minWidth: "320px", borderRight: "1px solid var(--border)", background: "var(--bg-secondary)", overflow: "hidden", flexShrink: 0 }}>
         <div style={{ padding: "8px 12px", borderBottom: "1px solid var(--border)", display: "flex", alignItems: "center", gap: "6px" }}>
           <span style={{ fontWeight: 700, fontSize: "13px" }}>⚡ مساعد AI</span>
         </div>
@@ -1999,6 +2097,8 @@ export default function EditorPage({ params }) {
           />
         </div>
       </div>
+
+      <EditorTour onGoToTab={setActiveLeftPanel} />
     </div>
   );
 }
