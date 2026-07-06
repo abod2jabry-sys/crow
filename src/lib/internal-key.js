@@ -19,7 +19,7 @@ export function getInternalKey() {
     mkdirSync(join(process.cwd(), "data"), { recursive: true });
     try {
       // wx: لو ملف موجود (سباق بين عمّال) نفشل ونقرأ الموجود — مفتاح واحد للجميع.
-      writeFileSync(KEY_PATH, randomBytes(32).toString("hex"), { flag: "wx" });
+      writeFileSync(KEY_PATH, randomBytes(32).toString("hex"), { flag: "wx", mode: 0o600 });
     } catch {}
     globalThis.__internalKey = readFileSync(KEY_PATH, "utf-8").trim();
   }
