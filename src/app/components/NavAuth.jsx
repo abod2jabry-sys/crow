@@ -49,6 +49,7 @@ export default function NavAuth() {
         <a href="/admin" className="nav-link mac-hover">الإدارة</a>
       )}
       <a href="/projects" className="nav-link mac-hover">المشاريع</a>
+      <a href="/support" className="nav-link mac-hover">الدعم</a>
       <a href="/upload" className="btn btn-primary btn-sm mac-hover shadow-glow">
         فيديو جديد ✨
       </a>

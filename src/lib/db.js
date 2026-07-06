@@ -69,6 +69,23 @@ function migrate(db) {
       project_id TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_ledger_user ON credit_ledger(user_id, ts);
+    CREATE TABLE IF NOT EXISTS tickets (
+      id         TEXT PRIMARY KEY,
+      user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      subject    TEXT NOT NULL,
+      status     TEXT NOT NULL DEFAULT 'open',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_tickets_user ON tickets(user_id, updated_at);
+    CREATE TABLE IF NOT EXISTS ticket_messages (
+      id        INTEGER PRIMARY KEY AUTOINCREMENT,
+      ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+      sender    TEXT NOT NULL,
+      body      TEXT NOT NULL,
+      ts        INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_tmsg_ticket ON ticket_messages(ticket_id, ts);
   `);
   // أعمدة أُضيفت بعد أول إصدار — ALTER آمن (يتجاهل الموجود).
   const userCols = db.prepare("PRAGMA table_info(users)").all().map((c) => c.name);

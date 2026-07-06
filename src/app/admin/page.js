@@ -29,6 +29,9 @@ export default function AdminPage() {
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState("");
   const [ledger, setLedger] = useState(null); // { email, rows }
+  const [tickets, setTickets] = useState([]);
+  const [ticket, setTicket] = useState(null); // تذكرة مفتوحة للرد
+  const [reply, setReply] = useState("");
 
   const load = useCallback(async () => {
     try {
@@ -37,12 +40,30 @@ export default function AdminPage() {
       if (!r.ok) { setErr(d.error || "غير مصرّح."); return; }
       setData(d);
       setErr("");
+      const td = await fetch("/api/tickets", { cache: "no-store" }).then((x) => x.json());
+      setTickets(td.tickets || []);
     } catch {
       setErr("تعذّر الاتصال.");
     }
   }, []);
 
   useEffect(() => { load(); }, [load]);
+
+  async function openTicket(id) {
+    const d = await fetch(`/api/tickets?id=${id}`, { cache: "no-store" }).then((r) => r.json());
+    if (d.ticket) setTicket(d.ticket);
+  }
+
+  async function ticketAction(body) {
+    const r = await fetch("/api/tickets", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const d = await r.json();
+    if (!r.ok) window.alert(d.error || "فشلت العملية.");
+    return d;
+  }
 
   async function op(userId, body, confirmMsg) {
     if (confirmMsg && !window.confirm(confirmMsg)) return;
@@ -175,6 +196,91 @@ export default function AdminPage() {
           </tbody>
         </table>
       </div>
+
+      <h2 style={{ fontSize: 18, fontWeight: 800, margin: "34px 0 12px" }}>
+        تذاكر الدعم {tickets.filter((t) => t.status === "open").length > 0 && (
+          <span style={S.badge("var(--warning-bg)", "var(--warning)")}>
+            {tickets.filter((t) => t.status === "open").length} مفتوحة
+          </span>
+        )}
+      </h2>
+      {tickets.length === 0 && <p style={{ color: "var(--text-tertiary)", fontSize: 13 }}>ما فيه تذاكر.</p>}
+      {tickets.map((t) => (
+        <div
+          key={t.id}
+          className="mac-hover"
+          onClick={() => openTicket(t.id)}
+          style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, padding: "12px 14px", borderRadius: 12, border: "1px solid var(--border)", background: "var(--bg-card)", cursor: "pointer", marginBottom: 8 }}
+        >
+          <div>
+            <div style={{ color: "var(--text-primary)", fontWeight: 600, fontSize: 14 }}>{t.subject}</div>
+            <div style={{ fontSize: 11, color: "var(--text-tertiary)", marginTop: 2 }}>
+              <span dir="ltr">{t.user_email}</span> · {t.msg_count} رسالة · {fmtDate(t.updated_at)}
+            </div>
+          </div>
+          {t.status === "open"
+            ? <span style={S.badge("var(--warning-bg)", "var(--warning)")}>مفتوحة</span>
+            : <span style={S.badge("var(--bg-tertiary)", "var(--text-tertiary)")}>مغلقة</span>}
+        </div>
+      ))}
+
+      {ticket && (
+        <div
+          onClick={() => setTicket(null)}
+          style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.6)", zIndex: 6000, display: "flex", alignItems: "center", justifyContent: "center", padding: 20 }}
+        >
+          <div
+            className="glass-panel"
+            onClick={(e) => e.stopPropagation()}
+            style={{ width: "100%", maxWidth: 620, maxHeight: "80vh", overflowY: "auto", borderRadius: 14, padding: 20 }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <h3>{ticket.subject}</h3>
+              <button
+                style={S.btn}
+                onClick={async () => {
+                  await ticketAction({ ticketId: ticket.id, op: ticket.status === "open" ? "close" : "reopen" });
+                  setTicket(null); load();
+                }}
+              >{ticket.status === "open" ? "إغلاق التذكرة" : "إعادة فتح"}</button>
+            </div>
+            <div style={{ fontSize: 11, color: "var(--text-tertiary)", margin: "4px 0 14px" }}>
+              <span dir="ltr">{ticket.user_email}</span> · #{ticket.id}
+            </div>
+            <div style={{ display: "flex", flexDirection: "column" }}>
+              {ticket.messages.map((m, i) => (
+                <div key={i} style={{
+                  maxWidth: "85%", padding: "9px 13px", borderRadius: 12, fontSize: 13, lineHeight: 1.7,
+                  whiteSpace: "pre-wrap", wordBreak: "break-word", marginBottom: 8,
+                  alignSelf: m.sender === "admin" ? "flex-start" : "flex-end",
+                  background: m.sender === "admin" ? "var(--accent-subtle)" : "var(--bg-tertiary)",
+                  border: "1px solid var(--border)", color: "var(--text-primary)",
+                }}>
+                  <div style={{ fontSize: 10, color: "var(--text-tertiary)", marginBottom: 3 }}>
+                    {m.sender === "admin" ? "الدعم (أنت)" : ticket.user_name || "المستخدم"} · {new Date(m.ts).toLocaleString("ar-SA", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}
+                  </div>
+                  {m.body}
+                </div>
+              ))}
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!reply.trim()) return;
+                const d = await ticketAction({ ticketId: ticket.id, body: reply });
+                if (d.ticket) { setTicket(d.ticket); setReply(""); load(); }
+              }}
+              style={{ display: "flex", gap: 8, marginTop: 12 }}
+            >
+              <input
+                style={{ flex: 1, padding: "10px 13px", background: "var(--bg-tertiary)", border: "1px solid var(--border)", borderRadius: 10, color: "var(--text-primary)", fontSize: 13, fontFamily: "inherit", outline: "none" }}
+                value={reply} onChange={(e) => setReply(e.target.value)} placeholder="اكتب ردك…"
+              />
+              <button className="btn btn-primary btn-sm" disabled={!reply.trim()}>رد</button>
+            </form>
+          </div>
+        </div>
+      )}
 
       {ledger && (
         <div
