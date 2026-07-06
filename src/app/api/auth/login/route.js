@@ -31,6 +31,12 @@ export async function POST(request) {
         { status: 401 }
       );
     }
+    if (user.banned) {
+      return NextResponse.json(
+        { error: "حسابك موقوف — تواصل مع الدعم." },
+        { status: 403 }
+      );
+    }
 
     const token = createSession(user.id, request.headers.get("user-agent") || "");
     const res = NextResponse.json({

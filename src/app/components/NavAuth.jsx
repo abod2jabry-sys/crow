@@ -45,6 +45,9 @@ export default function NavAuth() {
 
   return (
     <div className="navbar-links">
+      {user.role === "admin" && (
+        <a href="/admin" className="nav-link mac-hover">الإدارة</a>
+      )}
       <a href="/projects" className="nav-link mac-hover">المشاريع</a>
       <a href="/upload" className="btn btn-primary btn-sm mac-hover shadow-glow">
         فيديو جديد ✨

@@ -1,0 +1,211 @@
+"use client";
+// لوحة الإدارة — للأدمن فقط (الـ API يتحقق من الدور).
+// المستخدمون + الاشتراكات + تعديل رصيد + تفعيل باقات + حظر + سجل العمليات.
+import { useCallback, useEffect, useState } from "react";
+
+const PLAN_LABEL = { trial: "تجريبية", basic: "الأساسية", pro: "الاحترافية", none: "بلا باقة" };
+
+const S = {
+  wrap: { maxWidth: 1150, margin: "0 auto", padding: "24px 16px 80px" },
+  cards: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 12, margin: "18px 0 26px" },
+  card: { padding: "14px 16px", borderRadius: 14, background: "var(--bg-card)", border: "1px solid var(--border)" },
+  cardNum: { fontSize: 24, fontWeight: 800, color: "var(--text-primary)" },
+  cardLbl: { fontSize: 12, color: "var(--text-tertiary)", marginTop: 2 },
+  table: { width: "100%", borderCollapse: "collapse", fontSize: 13 },
+  th: { textAlign: "right", padding: "10px 8px", color: "var(--text-tertiary)", fontWeight: 600, borderBottom: "1px solid var(--border)", whiteSpace: "nowrap" },
+  td: { padding: "10px 8px", borderBottom: "1px solid var(--border)", color: "var(--text-secondary)", whiteSpace: "nowrap" },
+  btn: { padding: "5px 10px", borderRadius: 8, border: "1px solid var(--border)", background: "var(--bg-tertiary)", color: "var(--text-secondary)", cursor: "pointer", fontSize: 12, fontFamily: "inherit" },
+  select: { padding: "5px 8px", borderRadius: 8, border: "1px solid var(--border)", background: "var(--bg-tertiary)", color: "var(--text-primary)", fontSize: 12, fontFamily: "inherit" },
+  badge: (bg, c) => ({ padding: "3px 9px", borderRadius: 999, fontSize: 11, fontWeight: 700, background: bg, color: c, display: "inline-block" }),
+};
+
+function fmtDate(ts) {
+  if (!ts) return "—";
+  return new Date(ts).toLocaleDateString("ar-SA", { month: "short", day: "numeric" });
+}
+
+export default function AdminPage() {
+  const [data, setData] = useState(null);
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState("");
+  const [ledger, setLedger] = useState(null); // { email, rows }
+
+  const load = useCallback(async () => {
+    try {
+      const r = await fetch("/api/admin/users", { cache: "no-store" });
+      const d = await r.json();
+      if (!r.ok) { setErr(d.error || "غير مصرّح."); return; }
+      setData(d);
+      setErr("");
+    } catch {
+      setErr("تعذّر الاتصال.");
+    }
+  }, []);
+
+  useEffect(() => { load(); }, [load]);
+
+  async function op(userId, body, confirmMsg) {
+    if (confirmMsg && !window.confirm(confirmMsg)) return;
+    setBusy(userId + body.op);
+    try {
+      const r = await fetch("/api/admin/user", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId, ...body }),
+      });
+      const d = await r.json();
+      if (!r.ok) window.alert(d.error || "فشلت العملية.");
+      await load();
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function showLedger(u) {
+    const r = await fetch(`/api/admin/user?userId=${u.id}`);
+    const d = await r.json();
+    setLedger({ email: u.email, rows: d.ledger || [] });
+  }
+
+  if (err) {
+    return (
+      <div style={{ ...S.wrap, textAlign: "center", padding: "80px 16px" }}>
+        <h1 style={{ fontSize: 22 }}>لوحة الإدارة</h1>
+        <p style={{ color: "var(--error)", marginTop: 12 }}>{err}</p>
+      </div>
+    );
+  }
+  if (!data) {
+    return <div style={{ ...S.wrap, textAlign: "center", padding: "80px 16px", color: "var(--text-tertiary)" }}>جارٍ التحميل…</div>;
+  }
+
+  const { users, stats } = data;
+
+  return (
+    <div style={S.wrap} className="fade-in-up">
+      <h1 style={{ fontSize: 24, fontWeight: 800 }}>لوحة الإدارة</h1>
+      <p style={{ color: "var(--text-tertiary)", fontSize: 13, marginTop: 4 }}>
+        المستخدمون والاشتراكات والرصيد — التغييرات تنطبق فوراً.
+      </p>
+
+      <div style={S.cards}>
+        <div style={S.card}><div style={S.cardNum}>{stats.totalUsers}</div><div style={S.cardLbl}>مستخدم</div></div>
+        <div style={S.card}><div style={S.cardNum}>{stats.activeSubs}</div><div style={S.cardLbl}>اشتراك مدفوع نشط</div></div>
+        <div style={S.card}><div style={S.cardNum}>{stats.trialUsers}</div><div style={S.cardLbl}>تجريبية نشطة</div></div>
+        <div style={S.card}><div style={S.cardNum}>{stats.videos30d}</div><div style={S.cardLbl}>فيديو آخر ٣٠ يوم</div></div>
+        <div style={S.card}><div style={S.cardNum}>{stats.creditsSpent30d}</div><div style={S.cardLbl}>كردت مستهلك ٣٠ يوم</div></div>
+        <div style={S.card}><div style={S.cardNum}>{stats.banned}</div><div style={S.cardLbl}>محظور</div></div>
+      </div>
+
+      <div className="glass-panel" style={{ borderRadius: 14, padding: 4, overflowX: "auto" }}>
+        <table style={S.table}>
+          <thead>
+            <tr>
+              <th style={S.th}>المستخدم</th>
+              <th style={S.th}>الحالة</th>
+              <th style={S.th}>الباقة</th>
+              <th style={S.th}>الفيديوهات</th>
+              <th style={S.th}>الكردت</th>
+              <th style={S.th}>تنتهي</th>
+              <th style={S.th}>آخر دخول</th>
+              <th style={S.th}>إجراءات</th>
+            </tr>
+          </thead>
+          <tbody>
+            {users.map((u) => (
+              <tr key={u.id}>
+                <td style={S.td}>
+                  <div style={{ color: "var(--text-primary)", fontWeight: 600 }}>
+                    {u.name || "—"}{" "}
+                    {u.role === "admin" && <span style={S.badge("var(--accent-subtle)", "var(--text-primary)")}>أدمن</span>}
+                  </div>
+                  <div style={{ fontSize: 11, color: "var(--text-tertiary)" }} dir="ltr">{u.email}</div>
+                </td>
+                <td style={S.td}>
+                  {u.banned
+                    ? <span style={S.badge("var(--error-bg)", "var(--error)")}>محظور</span>
+                    : u.role === "admin" || u.status === "active"
+                      ? <span style={S.badge("var(--accent-subtle)", "var(--text-secondary)")}>نشط</span>
+                      : <span style={S.badge("var(--warning-bg)", "var(--warning)")}>منتهي</span>}
+                </td>
+                <td style={S.td}>
+                  {u.role === "admin" ? "∞" : (
+                    <select
+                      style={S.select}
+                      value={u.plan || "none"}
+                      onChange={(e) => op(u.id, { op: "setPlan", plan: e.target.value },
+                        `تفعيل باقة «${PLAN_LABEL[e.target.value]}» لـ ${u.email}؟ (دورة جديدة كاملة)`)}
+                      disabled={busy.startsWith(u.id)}
+                    >
+                      {["trial", "basic", "pro", "none"].map((p) => (
+                        <option key={p} value={p}>{PLAN_LABEL[p]}</option>
+                      ))}
+                    </select>
+                  )}
+                </td>
+                <td style={S.td}>{u.role === "admin" ? "∞" : `${u.videos_used ?? 0} / ${u.videos_quota ?? 0}`}</td>
+                <td style={S.td}>
+                  {u.role === "admin" ? "∞" : (
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                      <b style={{ color: "var(--text-primary)" }}>{u.credits_balance ?? 0}</b>
+                      <button
+                        style={S.btn}
+                        disabled={busy.startsWith(u.id)}
+                        onClick={() => {
+                          const v = window.prompt(`تعديل رصيد ${u.email} — اكتب رقم (مثلاً 50 أو -20):`);
+                          if (v) op(u.id, { op: "adjustCredits", delta: Number(v) });
+                        }}
+                      >±</button>
+                    </span>
+                  )}
+                </td>
+                <td style={S.td}>{u.role === "admin" ? "—" : fmtDate(u.period_end)}</td>
+                <td style={S.td}>{fmtDate(u.last_login_at)}</td>
+                <td style={S.td}>
+                  <span style={{ display: "inline-flex", gap: 6 }}>
+                    <button style={S.btn} onClick={() => showLedger(u)}>السجل</button>
+                    {u.role !== "admin" && (u.banned
+                      ? <button style={S.btn} disabled={busy.startsWith(u.id)} onClick={() => op(u.id, { op: "unban" })}>فك الحظر</button>
+                      : <button style={{ ...S.btn, color: "var(--error)" }} disabled={busy.startsWith(u.id)}
+                          onClick={() => op(u.id, { op: "ban" }, `حظر ${u.email}؟ بينقطع دخوله فوراً.`)}>حظر</button>)}
+                  </span>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {ledger && (
+        <div
+          onClick={() => setLedger(null)}
+          style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.6)", zIndex: 6000, display: "flex", alignItems: "center", justifyContent: "center", padding: 20 }}
+        >
+          <div
+            className="glass-panel"
+            onClick={(e) => e.stopPropagation()}
+            style={{ width: "100%", maxWidth: 560, maxHeight: "70vh", overflowY: "auto", borderRadius: 14, padding: 20 }}
+          >
+            <h3 style={{ marginBottom: 12 }}>سجل العمليات — <span dir="ltr" style={{ fontSize: 13, color: "var(--text-tertiary)" }}>{ledger.email}</span></h3>
+            {ledger.rows.length === 0 && <p style={{ color: "var(--text-tertiary)", fontSize: 13 }}>ما فيه عمليات بعد.</p>}
+            <table style={S.table}>
+              <tbody>
+                {ledger.rows.map((r, i) => (
+                  <tr key={i}>
+                    <td style={S.td}>{new Date(r.ts).toLocaleString("ar-SA", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</td>
+                    <td style={S.td}>{r.action}</td>
+                    <td style={{ ...S.td, color: r.amount < 0 ? "var(--error)" : "var(--text-primary)", fontWeight: 700 }} dir="ltr">
+                      {r.amount > 0 ? `+${r.amount}` : r.amount}
+                    </td>
+                    <td style={S.td}>الرصيد: {r.balance}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <button className="btn btn-primary btn-sm" style={{ marginTop: 14 }} onClick={() => setLedger(null)}>إغلاق</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

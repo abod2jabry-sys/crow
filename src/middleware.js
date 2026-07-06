@@ -34,7 +34,7 @@ export function middleware(request) {
   }
 
   const user = getUserBySessionToken(request.cookies.get(SESSION_COOKIE)?.value);
-  if (user) return NextResponse.next();
+  if (user && !user.banned) return NextResponse.next();
 
   if (pathname.startsWith("/api/")) {
     return NextResponse.json({ error: "سجّل دخولك أولاً." }, { status: 401 });
