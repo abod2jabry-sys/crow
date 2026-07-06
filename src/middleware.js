@@ -52,6 +52,10 @@ async function ownershipGate(request, user) {
     } catch {}
   }
   for (const id of ids) {
+    // معرّف مشبوه (تراجع مسار) = رفض قاطع — لا يُمرَّر أبداً كـ«ليس مشروعاً».
+    if (typeof id === "string" && (id.includes("..") || id.includes("/") || id.includes("\\"))) {
+      return NextResponse.json({ error: "معرّف غير صالح" }, { status: 400 });
+    }
     const found = readOwner(id);
     if (found === undefined) continue; // ليس مشروعاً — تذكرة/مستخدم/غيره
     if (!found.ownerId || found.ownerId !== user.id) {

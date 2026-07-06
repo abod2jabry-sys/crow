@@ -10,6 +10,10 @@ export async function GET(request) {
   const id = searchParams.get("id");
   const name = searchParams.get("name");
   if (!id || !name) return new Response("id و name مطلوبين", { status: 400 });
+  // أمان: id لازم يكون معرّف بسيط (لا مسارات/تراجع) — يمنع قراءة ملفات عشوائية.
+  if (String(id).includes("..") || String(id).includes("/") || String(id).includes("\\")) {
+    return new Response("id غير صالح", { status: 400 });
+  }
   // أمان: اسم ملف فقط (لا مسارات).
   const safeName = basename(name);
   const path = join(process.cwd(), "projects", "podcasts", String(id), safeName);
