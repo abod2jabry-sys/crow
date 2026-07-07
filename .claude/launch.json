@@ -8,6 +8,14 @@
       "port": 3005,
       "url": "http://localhost:3005",
       "autoPort": false
+    },
+    {
+      "name": "landing-static",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["scripts/static-landing-server.js"],
+      "port": 3007,
+      "url": "http://localhost:3007",
+      "autoPort": false
     }
   ]
 }
