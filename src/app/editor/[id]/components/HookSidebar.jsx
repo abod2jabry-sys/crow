@@ -3,6 +3,8 @@
 // كل واحد بمرجع بصري مصغّر يشرح شكله. أيقونة/إعدادات الهدلاين تظهر فقط
 // للوكات التي تحتوي هدلاين (1 و2). اللوك 3 بدون هدلاين.
 import { memo, useState } from "react";
+import { buildHookLines, mergeFirstSentence } from "@/lib/accum-hook";
+import { CREDIT_COSTS, spendCredits } from "@/lib/credits-client";
 
 const HOOK_LOOKS = [
   {
@@ -28,6 +30,18 @@ const HOOK_LOOKS = [
     name: "هوك متراكم",
     desc: "زوم-اوت بالبداية + الجملة الأولى تظهر كلمة-بكلمة من تحت لفوق، أسطر محاذاة يمين (الأوسط/السفلي أكبر)، الكلمات المميزة صفراء وممطوطة، وصوت مع كل كلمة. بدون هدلاين.",
     hasHeadline: false,
+  },
+  {
+    id: 5,
+    name: "الشخص معزول + B-roll",
+    desc: "الشخص مقصوص من خلفيته وفوقه لقطة B-roll مناسبة للكلام، والجملة الأولى تظهر كلمة-بكلمة كبيرة فوق الشخص. ينتهي مع نهاية الهوك ويرجع الفيديو طبيعي. بدون هدلاين.",
+    hasHeadline: false,
+  },
+  {
+    id: 6,
+    name: "تتبّع وجه + كابشن مضيء",
+    desc: "لقطة المتحدث تُكبّر وتلاحق وجهه (مسنتر) خلال الهوك، وجملته الأولى تظهر سطرين مضيئين بتوقيت كلامه، وهايلايت رمادي شفاف يُرسم يمين←يسار خلف الكلمة المميزة. مع هدلاين قابل للتعديل.",
+    hasHeadline: true,
   },
 ];
 
@@ -61,6 +75,28 @@ function LookPreview({ id }) {
       </div>
     );
   }
+  if (id === 5) {
+    return (
+      <div style={frame}>
+        {/* B-roll خلفية + شخص بالوسط + نص أعلى */}
+        <div style={{ position: "absolute", inset: 0, background: "linear-gradient(135deg,#3b82f6,#9333ea)" }} />
+        <div style={{ position: "absolute", bottom: 0, left: "28%", right: "28%", height: "62%", background: "rgba(0,0,0,0.55)", borderRadius: "44% 44% 0 0" }} />
+        <div style={{ position: "absolute", top: "10%", left: "16%", right: "16%", height: "7%", background: "#fff", borderRadius: "3px" }} />
+        <div style={{ position: "absolute", top: "19%", left: "26%", right: "26%", height: "6%", background: "#FFD23F", borderRadius: "3px" }} />
+      </div>
+    );
+  }
+  if (id === 6) {
+    return (
+      <div style={frame}>
+        {/* وجه مكبّر مسنتر بإطار تتبّع + سطرين مضيئين + شريط رمادي تحت كلمة */}
+        <div style={{ position: "absolute", top: "16%", left: "30%", right: "30%", height: "30%", border: "2px solid rgba(255,255,255,0.5)", borderRadius: "8px", boxShadow: "0 0 10px rgba(255,255,255,0.25)" }} />
+        <div style={{ position: "absolute", bottom: "26%", left: "16%", right: "16%", height: "6%", background: "#fff", borderRadius: "3px", boxShadow: "0 0 8px rgba(255,255,255,0.7)" }} />
+        <div style={{ position: "absolute", bottom: "16%", left: "22%", right: "22%", height: "6%", background: "#fff", borderRadius: "3px", boxShadow: "0 0 8px rgba(255,255,255,0.7)" }} />
+        <div style={{ position: "absolute", bottom: "15%", left: "30%", right: "30%", height: "8%", background: "rgba(130,130,130,0.55)", borderRadius: "3px" }} />
+      </div>
+    );
+  }
   return (
     <div style={frame}>
       <div style={{ position: "absolute", inset: 0, background: "rgba(0,0,0,0.45)" }} />
@@ -86,6 +122,11 @@ function HookSidebar({ hookStyle, setHookStyle, headlineStyle, setHeadlineStyle,
 
   const [fetchingSplit, setFetchingSplit] = useState(false);
   const [enablingHook, setEnablingHook] = useState(false); // بند ٤
+  const [buildingHook5, setBuildingHook5] = useState(false); // لوك ٥
+  const [buildingHook6, setBuildingHook6] = useState(false); // لوك ٦
+  const [hook5Query, setHook5Query] = useState(""); // كلمة بحث لقطة الهوك
+  const [hook5Results, setHook5Results] = useState([]); // نتائج بحث Pexels للاختيار
+  const [searchingHook5, setSearchingHook5] = useState(false);
 
   const refreshProject = async () => {
     try { const p = await fetch(`/api/project?id=${projectId}`).then((r) => r.json()); if (setProject) setProject(p); } catch {}
@@ -117,11 +158,21 @@ function HookSidebar({ hookStyle, setHookStyle, headlineStyle, setHeadlineStyle,
       const d = await r.json();
       const vid = (d.results || []).find((x) => x.kind === "video");
       if (!vid) { toast.error("ما لقيت فيديو مناسب — جرّب تعدّل العنوان"); setFetchingSplit(false); return; }
+      // مدة لقطة سبلت الهوك = مدة الهوك المنطوق نفسه (حتى نهاية أول جملة، حد أقصى
+      // 8 كلمات)، بدل 2ث ثابتة قصيرة. مُقيَّدة 2.5–5ث.
+      const hw = (project?.captions?.[0]?.words) || [];
+      let hookEnd = 0;
+      for (let i = 0; i < Math.min(8, hw.length); i++) {
+        const w = hw[i];
+        hookEnd = w.globalEnd ?? w.endTime ?? hookEnd;
+        if (/[؟?!.؛]$/.test(String(w.text || w.content || "").trim())) break;
+      }
+      const splitDur = Math.max(2.5, Math.min(5, hookEnd || 4));
       const fd = new FormData();
       fd.append("projectId", projectId);
       fd.append("videoUrl", vid.url);
       fd.append("startTime", "0");
-      fd.append("duration", "2");
+      fd.append("duration", String(splitDur));
       fd.append("type", "split");
       const ur = await fetch("/api/project/upload-broll", { method: "POST", body: fd });
       const ud = await ur.json();
@@ -149,6 +200,71 @@ function HookSidebar({ hookStyle, setHookStyle, headlineStyle, setHeadlineStyle,
     } catch {}
   };
 
+  // لوك ٥: يبني/يعيد بناء هوك الشخص المعزول. opts:
+  //   newBroll: جِب لقطة B-roll جديدة (query مخصص أو auto) — غير ذلك يُعاد استخدام
+  //             الموجودة (مثلاً عند تبديل الخط الأبيض فقط، بلا تغيير الخلفية).
+  //   outline:  خط أبيض على حدود القص (وإلا يبقى على الحالة الحالية).
+  const buildHook5 = async (opts = {}) => {
+    // مدة الهوك = نهاية آخر كلمة في الهوك (نفس مصدر النص) + هامش حتى لا تُقطع.
+    const hook = buildHookLines(mergeFirstSentence(project?.captions));
+    const durationSec = hook ? Math.max(2.5, hook.end + 0.4) : 3.5;
+    const outline = opts.outline ?? (project?.hook5?.outline ?? false);
+    const firstBuild = !project?.hook5;
+    setBuildingHook5(true);
+    try {
+      const reqBody = { projectId, durationSec, fps: project?.videoInfo?.fps || 30, outline };
+      // لقطة مختارة يدوياً من المعرض → استخدمها مباشرة (يعيد الدمج فقط، سريع بالكاش).
+      if (opts.brollUrl) {
+        reqBody.brollUrl = opts.brollUrl;
+      } else if (opts.newBroll || firstBuild) {
+        // جلب B-roll تلقائياً (أول بناء أو زر التغيير التلقائي).
+        const headline = (project?.headlines?.[0] || "").trim();
+        const firstSpoken = (project?.captions?.[0]?.text || "").trim();
+        const customQ = (opts.query || "").trim();
+        const q = (customQ || `${headline} ${firstSpoken}`).trim().slice(0, 80);
+        if (!q) { toast.error("اكتب فكرة للقطة أو عالج الفيديو أولاً"); setBuildingHook5(false); return; }
+        const r = await fetch("/api/project/unified-search", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ query: q, mode: "video", page: 1, smart: !customQ, exact: !!customQ }),
+        });
+        const d = await r.json();
+        const vid = (d.results || []).find((x) => x.kind === "video");
+        if (!vid) { toast.error("ما لقيت B-roll مناسب — جرّب فكرة ثانية"); setBuildingHook5(false); return; }
+        reqBody.brollUrl = vid.url;
+      }
+      const cr = await fetch("/api/project/generate-hook-cutout", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(reqBody),
+      });
+      const cd = await cr.json();
+      if (cd.error) { toast.error("❌ " + cd.error); }
+      else {
+        toast.success("✅ تم تحديث هوك الشخص المعزول");
+        await refreshProject();
+        if (seekTo) { try { seekTo(0, { isOutputTime: true }); } catch { seekTo(0); } }
+      }
+    } catch (e) { toast.error("فشل تحديث هوك الشخص المعزول"); }
+    setBuildingHook5(false);
+  };
+
+  // لوك ٥: بحث Pexels عن لقطات خلفية للهوك (معرض يختار منه المستخدم لقطة).
+  const searchHook5 = async () => {
+    const q = (hook5Query || "").trim();
+    if (!q) { toast.error("اكتب كلمة بحث للقطة"); return; }
+    setSearchingHook5(true);
+    try {
+      const r = await fetch("/api/project/unified-search", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query: q, mode: "video", page: 1, exact: true }),
+      });
+      const d = await r.json();
+      const vids = (d.results || []).filter((x) => x.kind === "video").slice(0, 12);
+      if (!vids.length) toast.error("ما لقيت لقطات — جرّب كلمة ثانية");
+      setHook5Results(vids);
+    } catch (e) { toast.error("فشل البحث"); }
+    setSearchingHook5(false);
+  };
+
   // ف٦: عند اختيار لوك، اقفز لبداية الهوك حتى يظهر التغيير فوراً بالمعاينة.
   // ف١٠: لوك ٢ يجلب فيديو سبلت تلقائياً لو ما فيه واحد بالهوك.
   // ف١١: التبديل لِلوك غير ٢ يحذف سبلت الهوك (ما يضل عالق).
@@ -157,6 +273,8 @@ function HookSidebar({ hookStyle, setHookStyle, headlineStyle, setHeadlineStyle,
     if (seekTo) { try { seekTo(0, { isOutputTime: true }); } catch { seekTo(0); } }
     if (id === 2 && !hasHookSplit() && !fetchingSplit) setupHookSplit();
     if (id !== 2 && hasHookSplit()) removeHookSplit();
+    // لوك ٥: ابنِ hook5.mp4 أول مرة (لو ما فيه واحد جاهز).
+    if (id === 5 && !project?.hook5 && !buildingHook5) buildHook5();
     // اللوك ٤: علّم الكلمات المميزة بالـAI مرة وحدة (يُحفظ) ثم حدّث المشروع.
     if (id === 4) {
       const already = (project?.captions?.[0]?.words || []).some((w) => w.emph);
@@ -167,6 +285,36 @@ function HookSidebar({ hookStyle, setHookStyle, headlineStyle, setHeadlineStyle,
         }).then((r) => r.json()).then(() => refreshProject()).catch(() => {});
       }
     }
+    // اللوك ٦: علّم الكلمة المميزة (مثل ٤) + ابنِ لقطة تتبّع الوجه (hook6.mp4).
+    if (id === 6) {
+      const already = (project?.captions?.[0]?.words || []).some((w) => w.emph);
+      if (!already) {
+        fetch("/api/project/hook-emphasis", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ projectId }),
+        }).then((r) => r.json()).then(() => refreshProject()).catch(() => {});
+      }
+      // أعد البناء دائماً عند الاختيار — الـendpoint يتحقّق من توقيع المحتوى
+      // (srcSig) فلا يعيد البناء فعلياً إلا إذا تغيّرت بداية الفيديو (قص/حذف).
+      if (!buildingHook6) buildHook6();
+    }
+  };
+
+  // لوك ٦: ابنِ لقطة تتبّع الوجه مرة وحدة (تُحفظ في meta.hook6) ثم حدّث المشروع.
+  const buildHook6 = async () => {
+    setBuildingHook6(true);
+    toast.info("⏳ جاري تتبّع وجه المتحدث للهوك...");
+    try {
+      const r = await fetch("/api/project/generate-hook-track", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ projectId }),
+      });
+      const d = await r.json();
+      if (!d?.success) throw new Error(d?.error || "تعذّر بناء الهوك");
+      await refreshProject();
+      toast.success("✅ جاهز هوك تتبّع الوجه");
+    } catch (e) { toast.error("❌ " + e.message); }
+    finally { setBuildingHook6(false); }
   };
 
   // ف٥: تحكم موضع/حجم العنوان (منقول من الإعدادات إلى الهوك).
@@ -182,11 +330,16 @@ function HookSidebar({ hookStyle, setHookStyle, headlineStyle, setHeadlineStyle,
 
   // بند ٤: مشاريع split-broll/broll-only افتراضياً بلا هوك — لكنه قابل للإضافة
   // on-demand: زر يولّد هدلاين ويرفع meta.hookEnabled فيظهر فوراً بالمعاينة والرندر.
-  const isOverlayMode = project?.mode === "split-broll" || project?.mode === "broll-only";
+  const isOverlayMode = project?.mode === "split-broll" || project?.mode === "broll-only" || project?.mode === "split-motion";
   const hookOn = project?.hookEnabled === true ? true
     : project?.hookEnabled === false ? false
     : !!(project?.headlines?.[0]);
   const toggleHook = async (enable) => {
+    // تفعيل الهوك يولّد هدلاينات بالـAI → يخصم كردت. الإيقاف مجاني.
+    if (enable) {
+      const credit = await spendCredits(CREDIT_COSTS.headline, "headline");
+      if (!credit.ok) { toast.error(`رصيد الكردت غير كافٍ — يحتاج ${CREDIT_COSTS.headline} كردت.`); return; }
+    }
     setEnablingHook(true);
     try {
       const r = await fetch("/api/project/update-headline", {
@@ -213,6 +366,7 @@ function HookSidebar({ hookStyle, setHookStyle, headlineStyle, setHeadlineStyle,
         <button
           onClick={() => toggleHook(true)}
           disabled={enablingHook}
+          data-credit-cost={CREDIT_COSTS.headline}
           style={{
             width: "100%", fontSize: "12px", fontWeight: 800, padding: "10px",
             borderRadius: "8px", cursor: enablingHook ? "default" : "pointer",
@@ -293,6 +447,88 @@ function HookSidebar({ hookStyle, setHookStyle, headlineStyle, setHeadlineStyle,
           >
             {fetchingSplit ? "⏳ جاري جلب فيديو الهوك..." : hasHookSplit() ? "🔄 غيّر فيديو الهوك" : "🔍 جِب فيديو للهوك"}
           </button>
+        </div>
+      )}
+
+      {/* لوك ٥ — بناء/تغيير هوك الشخص المعزول (قص + B-roll) */}
+      {hookStyle === 5 && (
+        <div style={{ marginTop: "12px", padding: "10px", borderRadius: "8px", background: "rgba(147,51,234,0.06)", border: "1px solid rgba(147,51,234,0.25)" }}>
+          <div style={{ fontSize: "11px", fontWeight: 700, color: "#a78bfa", marginBottom: "4px" }}>🧍 هوك الشخص المعزول</div>
+          <p style={{ fontSize: "10px", color: "var(--text-tertiary)", margin: "0 0 8px" }}>
+            يقص الشخص من خلفيته ويحطه فوق لقطة B-roll، والجملة تظهر كلمة-بكلمة فوقه. القص يأخذ ثوانٍ.
+          </p>
+          {/* بحث Pexels عن لقطة الخلفية + معرض اختيار */}
+          <div style={{ display: "flex", gap: "5px", marginBottom: "6px" }}>
+            <input
+              value={hook5Query}
+              onChange={(e) => setHook5Query(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter") searchHook5(); }}
+              placeholder="ابحث عن لقطة (مثلاً: نجاح، لابتوب)"
+              dir="rtl"
+              style={{
+                flex: 1, fontSize: "11px", padding: "6px 8px",
+                borderRadius: "6px", border: "1px solid var(--border)",
+                background: "rgba(0,0,0,0.2)", color: "var(--text-primary)",
+              }}
+            />
+            <button
+              onClick={searchHook5}
+              disabled={searchingHook5}
+              style={{
+                fontSize: "13px", fontWeight: 700, padding: "0 12px",
+                borderRadius: "6px", cursor: searchingHook5 ? "default" : "pointer",
+                background: searchingHook5 ? "rgba(147,51,234,0.15)" : "#7c3aed",
+                color: "#fff", border: "none",
+              }}
+            >{searchingHook5 ? "⏳" : "🔍"}</button>
+          </div>
+          {/* معرض نتائج البحث — انقر لقطة لتركيبها خلف الشخص (يعيد الدمج فقط، سريع) */}
+          {hook5Results.length > 0 && (
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "5px", marginBottom: "8px" }}>
+              {hook5Results.map((v, i) => (
+                <div
+                  key={i}
+                  onClick={() => { if (!buildingHook5) buildHook5({ brollUrl: v.url }); }}
+                  title="اختر هذه اللقطة"
+                  style={{
+                    aspectRatio: "9/16", borderRadius: "5px", overflow: "hidden",
+                    cursor: buildingHook5 ? "default" : "pointer", border: "1px solid var(--border)",
+                  }}
+                >
+                  <img src={v.thumbnail} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+                </div>
+              ))}
+            </div>
+          )}
+          {/* بناء/تغيير تلقائي (يخمّن لقطة مناسبة للكلام) */}
+          <button
+            onClick={() => buildHook5({ newBroll: true, query: hook5Query })}
+            disabled={buildingHook5}
+            style={{
+              width: "100%", fontSize: "11px", fontWeight: 700, padding: "7px",
+              borderRadius: "6px", cursor: buildingHook5 ? "default" : "pointer",
+              background: buildingHook5 ? "rgba(147,51,234,0.15)" : "#9333ea",
+              color: buildingHook5 ? "#c4b5fd" : "#fff", border: "none",
+            }}
+          >
+            {buildingHook5 ? "⏳ جاري القص والدمج..." : project?.hook5 ? "🎲 لقطة تلقائية" : "🎬 ابنِ الهوك (تلقائي)"}
+          </button>
+          {/* زر الخط الأبيض على الحدود (toggle) — يظهر بعد أول بناء */}
+          {project?.hook5 && (
+            <button
+              onClick={() => buildHook5({ outline: !(project?.hook5?.outline) })}
+              disabled={buildingHook5}
+              style={{
+                width: "100%", fontSize: "11px", fontWeight: 700, padding: "7px", marginTop: "6px",
+                borderRadius: "6px", cursor: buildingHook5 ? "default" : "pointer",
+                background: project?.hook5?.outline ? "#22c55e" : "rgba(255,255,255,0.05)",
+                color: project?.hook5?.outline ? "#fff" : "var(--text-secondary)",
+                border: "1px solid " + (project?.hook5?.outline ? "#22c55e" : "var(--border)"),
+              }}
+            >
+              {project?.hook5?.outline ? "✓ خط أبيض على الحدود (مفعّل)" : "✏️ أضف خط أبيض على الحدود"}
+            </button>
+          )}
         </div>
       )}
 

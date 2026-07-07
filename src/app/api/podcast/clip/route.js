@@ -21,7 +21,7 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 600;
 
 const podcastDir = (id) => join(process.cwd(), "projects", "podcasts", String(id));
-const ALLOWED_MODES = ["ai", "split-broll", "broll-only"];
+const ALLOWED_MODES = ["ai", "split-broll", "broll-only", "split-motion"];
 
 export async function POST(request) {
   try {

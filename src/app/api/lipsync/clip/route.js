@@ -11,7 +11,7 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 120;
 
 const lipsyncDir = (id) => join(process.cwd(), "projects", "lipsync", String(id));
-const ALLOWED_MODES = ["ai", "split-broll", "broll-only"];
+const ALLOWED_MODES = ["ai", "split-broll", "broll-only", "split-motion"];
 
 export async function POST(request) {
   try {

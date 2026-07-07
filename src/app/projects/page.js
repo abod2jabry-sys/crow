@@ -36,11 +36,12 @@ const STATUS_BADGE = {
 
 // قوالب المونتاج — تُعرض فوق ككروت ستايلات (نقطة بداية المشروع) + badge على كل مشروع.
 const MODE_META = {
-  ai:            { label: "AI كامل",    color: "#8b5cf6", icon: "✨", desc: "هوك + موشن + بيرول + سبلت — كل الميزات تلقائياً بالذكاء الاصطناعي." },
-  "split-broll": { label: "سبلت كامل",  color: "#0ea5e9", icon: "▤",  desc: "كل الفيديو سبلت سكرين (المتكلم + لقطة معبّرة فوقه) من أوله لآخره." },
-  "broll-only":  { label: "بيرول كامل", color: "#10b981", icon: "▦",  desc: "كل الفيديو لقطات بيرول ملء الشاشة من أوله لآخره." },
+  ai:            { label: "AI كامل",    color: "#ffffff", icon: "✨", desc: "هوك + موشن + بيرول + سبلت — كل الميزات تلقائياً بالذكاء الاصطناعي." },
+  "split-broll": { label: "سبلت كامل",  color: "#cbd5e1", icon: "▤",  desc: "كل الفيديو سبلت سكرين (المتكلم + لقطة معبّرة فوقه) من أوله لآخره." },
+  "broll-only":  { label: "بيرول كامل", color: "#94a3b8", icon: "▦",  desc: "كل الفيديو لقطات بيرول ملء الشاشة من أوله لآخره." },
+  "split-motion": { label: "سبلت موشن", color: "#e2e8f0", icon: "▧", desc: "المتكلم بالنصف السفلي، وفوقه موشن جرافيك متواصل يتصمم بكود مخصص لكل جملة." },
 };
-const MODE_ORDER = ["ai", "split-broll", "broll-only"];
+const MODE_ORDER = ["ai", "split-broll", "broll-only", "split-motion"];
 
 const STEP_LABEL = [
   "تم الرفع",
@@ -99,7 +100,7 @@ function ModePreview({ mode }) {
   if (mode === "split-broll") {
     return (
       <div style={{ ...phone, background: "#16161a" }}>
-        <div style={{ position: "absolute", top: 0, left: 0, right: 0, height: "50%", background: "linear-gradient(155deg,#38bdf8,#0369a1)" }} />
+        <div style={{ position: "absolute", top: 0, left: 0, right: 0, height: "50%", background: "linear-gradient(155deg,#cbd5e1,#64748b)" }} />
         <div style={{ position: "absolute", top: "30%", left: "55%", width: "34%", height: "18%", borderRadius: "50%", background: "rgba(255,255,255,0.22)" }} />
         <div style={{ position: "absolute", bottom: 0, left: 0, right: 0, height: "50%", background: "linear-gradient(160deg,#2c2c34,#161618)" }} />
         <div style={{ position: "absolute", bottom: "20%", left: "34%", width: "32%", height: "20%", borderRadius: "50% 50% 8px 8px", background: "rgba(255,255,255,0.2)" }} />
@@ -109,20 +110,34 @@ function ModePreview({ mode }) {
   }
   if (mode === "broll-only") {
     return (
-      <div style={{ ...phone, background: "linear-gradient(155deg,#10b981,#065f46)" }}>
+      <div style={{ ...phone, background: "linear-gradient(155deg,#94a3b8,#334155)" }}>
         <div style={{ position: "absolute", inset: 0, background: "radial-gradient(circle at 62% 34%, rgba(255,255,255,0.22), transparent 55%)" }} />
         <div style={{ position: "absolute", top: "18%", left: "20%", width: "26%", height: "26%", borderRadius: "10px", background: "rgba(255,255,255,0.16)" }} />
         <div style={{ ...cap, bottom: "11%", left: "22%", right: "22%", height: "6%", background: "#fff" }} />
       </div>
     );
   }
+  if (mode === "split-motion") {
+    // النصف العلوي: لوحة موشن (نص + أشكال متحركة) · السفلي: المتكلم.
+    return (
+      <div style={{ ...phone, background: "#101014" }}>
+        <div style={{ position: "absolute", top: 0, left: 0, right: 0, height: "50%", background: "linear-gradient(150deg,#14151c,#0b0c10)" }} />
+        <div style={{ ...cap, top: "12%", left: "18%", right: "18%", height: "9%", background: "#e2e8f0", boxShadow: "0 2px 8px rgba(226,232,240,0.5)" }} />
+        <div style={{ ...cap, top: "26%", left: "30%", right: "14%", height: "5%", background: "rgba(226,232,240,0.45)" }} />
+        <div style={{ position: "absolute", top: "36%", left: "16%", width: "16%", height: "9%", borderRadius: "50%", border: "2px solid rgba(226,232,240,0.6)" }} />
+        <div style={{ position: "absolute", bottom: 0, left: 0, right: 0, height: "50%", background: "linear-gradient(160deg,#2c2c34,#161618)" }} />
+        <div style={{ position: "absolute", bottom: "20%", left: "34%", width: "32%", height: "20%", borderRadius: "50% 50% 8px 8px", background: "rgba(255,255,255,0.2)" }} />
+        <div style={{ ...cap, bottom: "9%", left: "24%", right: "24%", height: "6%", background: "#fff" }} />
+      </div>
+    );
+  }
   // ai — كل الميزات
   return (
-    <div style={{ ...phone, background: "linear-gradient(160deg,#3a2f5e,#181426)" }}>
-      <div style={{ position: "absolute", inset: 0, background: "linear-gradient(180deg,rgba(139,92,246,0.18),transparent 60%)" }} />
+    <div style={{ ...phone, background: "linear-gradient(160deg,#2c2d30,#111215)" }}>
+      <div style={{ position: "absolute", inset: 0, background: "linear-gradient(180deg,rgba(255,255,255,0.15),transparent 60%)" }} />
       <div style={{ ...cap, top: "11%", left: "14%", right: "14%", height: "8%", background: "#fff" }} />
-      <div style={{ position: "absolute", top: "40%", left: "50%", transform: "translateX(-50%)", width: "42%", height: "13%", background: "#8b5cf6", borderRadius: "6px", boxShadow: "0 3px 10px rgba(139,92,246,0.5)" }} />
-      <div style={{ ...cap, bottom: "12%", left: "24%", right: "24%", height: "6%", background: "#FFD23F" }} />
+      <div style={{ position: "absolute", top: "40%", left: "50%", transform: "translateX(-50%)", width: "42%", height: "13%", background: "#ffffff", borderRadius: "6px", boxShadow: "0 3px 10px rgba(255,255,255,0.4)" }} />
+      <div style={{ ...cap, bottom: "12%", left: "24%", right: "24%", height: "6%", background: "#e2e8f0" }} />
     </div>
   );
 }
@@ -284,8 +299,8 @@ export default function ProjectsPage() {
         <div style={{
           position: "relative", marginBottom: "26px",
           padding: "16px 48px 16px 18px", borderRadius: "16px",
-          background: "linear-gradient(120deg, rgba(139,92,246,0.18), rgba(14,165,233,0.12) 60%, transparent)",
-          border: "1px solid rgba(139,92,246,0.35)",
+          background: "linear-gradient(120deg, rgba(255,255,255,0.08), rgba(255,255,255,0.03) 60%, transparent)",
+          border: "1px solid rgba(255,255,255,0.2)",
           display: "flex", alignItems: "center", gap: "14px",
         }}>
           <div style={{ fontSize: "26px", flexShrink: 0 }}>{UPDATES_BANNER.emoji}</div>
@@ -361,6 +376,29 @@ export default function ProjectsPage() {
               </div>
               <div style={{ fontSize: "12px", color: "var(--text-secondary)", lineHeight: 1.6 }}>الصق رابط حلقة طويلة — نقترح أقوى ٥ مقاطع ونحوّلها طولية تلاحق المتكلم.</div>
               <div style={{ marginTop: "10px", fontSize: "12.5px", fontWeight: 700, color: "#f59e0b" }}>+ ابدأ من بودكاست ←</div>
+            </div>
+          </Link>
+
+          {/* مدخل ميزة اللبسنق (صوت + فيديو → lip-sync) */}
+          <Link
+            href="/lipsync/upload"
+            style={{
+              display: "flex", gap: "14px", alignItems: "center",
+              padding: "16px", borderRadius: "16px", textDecoration: "none",
+              background: "var(--bg-secondary)", border: "1.5px solid #10b98133",
+              transition: "border-color 0.15s, transform 0.15s, box-shadow 0.15s",
+            }}
+            onMouseEnter={(e) => { e.currentTarget.style.borderColor = "#10b981"; e.currentTarget.style.transform = "translateY(-3px)"; e.currentTarget.style.boxShadow = "0 12px 30px #10b98126"; }}
+            onMouseLeave={(e) => { e.currentTarget.style.borderColor = "#10b98133"; e.currentTarget.style.transform = "translateY(0)"; e.currentTarget.style.boxShadow = "none"; }}
+          >
+            <div style={{ width: "54px", height: "72px", borderRadius: "10px", background: "linear-gradient(135deg,#10b98122,#10b98144)", border: "1px solid #10b98155", display: "flex", alignItems: "center", justifyContent: "center", fontSize: "26px", flexShrink: 0 }}>🗣️</div>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "7px", marginBottom: "6px" }}>
+                <span style={{ width: "30px", height: "30px", borderRadius: "9px", background: "#10b98122", color: "#10b981", display: "inline-flex", alignItems: "center", justifyContent: "center", fontSize: "16px", flexShrink: 0 }}>🎤</span>
+                <span style={{ fontSize: "16px", fontWeight: 800, color: "var(--text-primary)" }}>لبسنق</span>
+              </div>
+              <div style={{ fontSize: "12px", color: "var(--text-secondary)", lineHeight: 1.6 }}>سجّل صوتك وارفع فيديو فيه وجهك — نركّب الصوت ونزامن الشفايف، جاهز للمونتاج.</div>
+              <div style={{ marginTop: "10px", fontSize: "12.5px", fontWeight: 700, color: "#10b981" }}>+ ابدأ من صوت ←</div>
             </div>
           </Link>
         </div>

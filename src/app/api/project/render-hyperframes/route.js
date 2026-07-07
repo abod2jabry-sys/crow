@@ -21,6 +21,7 @@ import { HANDOFF_TIMING, HANDOFF_ZOOM_IN_LEAD, HANDOFF_SLIDE_PCT, HANDOFF_SCALE 
 import { FONTS, getFontFamily, DEFAULT_FONT_ID, GOOGLE_FONTS_URL } from "@/lib/fonts";
 import { ACCUM, stretchEmph, buildHookLines, mergeFirstSentence } from "@/lib/accum-hook";
 import { sfxUrl } from "@/lib/sfx-library";
+import { generateTopMotion } from "@/lib/topmotion";
 import { renderToken } from "@/lib/internal-key";
 
 export const dynamic = "force-dynamic";
@@ -96,7 +97,7 @@ const escapeHtml = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;"
 
 // Step B — generate master.html: a HyperFrames composition gluing cut.mp4
 // + AI motion iframes + caption/headline/broll overlays + audio.
-function buildMasterHtml({ projectId, totalSec, videoInfo, motionsPlan, brollsPlan, captions, headlines, headlineStyle, baseUrl, audioTracks, fontId, customFonts, captionStyle, hookStyle = 1, headlineYPosition = 0, headlineXPosition = 0, headlineScale = 1, icons = [], noHook = false, allSplit = false, logoUrl = null, logoPosition = "top-left", colorSettings = null, effectsSettings = null, backgroundOverlay = null, hook5 = null, hook6 = null, splitDropPct = 0.25 }) {
+function buildMasterHtml({ projectId, totalSec, videoInfo, motionsPlan, brollsPlan, captions, headlines, headlineStyle, baseUrl, audioTracks, fontId, customFonts, captionStyle, hookStyle = 1, headlineYPosition = 0, headlineXPosition = 0, headlineScale = 1, icons = [], noHook = false, allSplit = false, logoUrl = null, logoPosition = "top-left", colorSettings = null, effectsSettings = null, backgroundOverlay = null, hook5 = null, hook6 = null, splitDropPct = 0.25, topMotion = null }) {
   const W = videoInfo.width || 1080;
   const H = videoInfo.height || 1920;
   // Resolve user-selected font. Custom uploaded fonts win over built-in
@@ -192,6 +193,16 @@ function buildMasterHtml({ projectId, totalSec, videoInfo, motionsPlan, brollsPl
   <iframe id="motion-${i}-iframe" src="${src}" style="position:absolute;inset:0;width:100%;height:100%;border:none;background:transparent;" sandbox="allow-scripts allow-same-origin"></iframe>
 </div>`;
     }).join("\n");
+
+  // ───── الموشن العلوي المتواصل (نمط «سبلت موشن») ─────
+  // iframe واحد يغطي النصف العلوي 0 → النهاية، مصدره topmotion.html — نفس
+  // الملف الذي تعرضه المعاينة (LiveTopMotionOverlay)، ويُقاد بنفس جسر
+  // __HF_MOTION_API عبر driveMotionIframes (يُضاف لقائمة الدرايفرز أدناه).
+  const topMotionBlock = topMotion?.htmlPath
+    ? `<div id="topmotion" class="clip" data-start="0" data-duration="${totalSec.toFixed(3)}" data-track-index="2" style="position:absolute;top:0;left:0;right:0;height:50%;overflow:hidden;z-index:20;">
+  <iframe id="topmotion-iframe" src="${baseUrl}/api/video?id=${projectId}&type=file&filename=${encodeURIComponent(topMotion.htmlPath)}" style="position:absolute;inset:0;width:100%;height:100%;border:none;background:transparent;" sandbox="allow-scripts allow-same-origin"></iframe>
+</div>`
+    : "";
 
   // ───── طبقة البي رول/السبلت الموحّدة ─────
   // كل مرئيات البي رول/السبلت + ومضات الترانزيشن تعيش في sub-composition
@@ -497,6 +508,10 @@ function buildMasterHtml({ projectId, totalSec, videoInfo, motionsPlan, brollsPl
   const motionDriverData = motionsPlan
     .filter(m => m.htmlPath)
     .map((m, i) => ({ id: `motion-${i}-iframe`, start: m.startSec, dur: m.endSec - m.startSec, seekOffset: m.seekOffset || 0 }));
+  // الموشن العلوي المتواصل يُقاد بنفس الجسر — نافذته الفيديو كله.
+  if (topMotion?.htmlPath) {
+    motionDriverData.push({ id: "topmotion-iframe", start: 0, dur: totalSec, seekOffset: 0 });
+  }
 
   // Kinetic Handoff on #cut for TEMPLATE motions (m14). The template iframe is a
   // transparent overlay; the real #cut does the visible push-in + slide so the
@@ -536,7 +551,11 @@ function buildMasterHtml({ projectId, totalSec, videoInfo, motionsPlan, brollsPl
   // المتجاورة (الملتصقة) تُجمع في "سلسلة" واحدة فالمتحدث ينزل مرة عند بدايتها
   // ويطلع مرة عند نهايتها، بدل ما يطلع/ينزل بين كل سبلتين ملتصقين (يخبط الفيديو).
   // السبلت المنفرد يبقى ينزل/يطلع كالعادة (القاعدة الأصلية محفوظة).
-  const splitRuns = computeSplitRuns(brollsPlan);
+  // نمط «سبلت موشن»: المتكلم نازل سلسلة واحدة من أول الفيديو لآخره (نفس
+  // القاعدة الاصطناعية في معاينة VideoPlayer — معاينة==رندر).
+  const splitRuns = topMotion?.htmlPath
+    ? [{ startSec: 0, endSec: totalSec }]
+    : computeSplitRuns(brollsPlan);
   const splitShiftAnims = splitRuns.map((r) => {
     // #11: النزول من تحليل الوجه (meta.splitDropPct) بدل ٢٥٪ ثابتة — يتكيّف مع موضع الوجه.
     const down = (H * (splitDropPct || 0.25)).toFixed(2);
@@ -584,6 +603,8 @@ function buildMasterHtml({ projectId, totalSec, videoInfo, motionsPlan, brollsPl
 ${effectsBlocks.join("\n")}
 
 ${brollLayerBlock}
+
+${topMotionBlock}
 
 ${captionLayerBlock}
 
@@ -754,7 +775,25 @@ export async function POST(request) {
     const indexPath = join(hfDir, "index.html");
     // بند ٤ (data-driven): نفس قاعدة المعاينة حرفياً — النمطان الجديدان بلا هوك
     // افتراضياً، إلا لو المستخدم فعّله (meta.hookEnabled أو هدلاين موجود).
-    const isOverlayMode = meta.mode === "split-broll" || meta.mode === "broll-only";
+    // نمط «سبلت موشن»: اجلب واصف الموشن العلوي؛ لو الملف مفقود (فشل step 5
+    // ولم يفتح المستخدم المحرر) ولّده الآن — الرندر بلا الطبقة العلوية ناقص.
+    let topMotion = null;
+    if (meta.mode === "split-motion") {
+      topMotion = await readFile(join(projectDir, "topmotion.json"), "utf-8").then(JSON.parse).catch(() => null);
+      const tmOk = topMotion?.htmlPath && existsSync(join(projectDir, topMotion.htmlPath));
+      if (!tmOk) {
+        try {
+          topMotion = await generateTopMotion(projectDir, projectId);
+          meta.topMotion = topMotion;
+          await writeFile(join(projectDir, "meta.json"), JSON.stringify(meta, null, 2), "utf-8");
+        } catch (e) {
+          console.error("[render] topmotion regeneration failed:", e?.message || e);
+          topMotion = null;
+        }
+      }
+    }
+
+    const isOverlayMode = meta.mode === "split-broll" || meta.mode === "broll-only" || meta.mode === "split-motion";
     // العلم الصريح (hookEnabled true/false) يتغلب؛ وإلا نستدل بوجود هدلاين فعلي.
     const hookOn = meta.hookEnabled === true ? true
       : meta.hookEnabled === false ? false
@@ -770,6 +809,7 @@ export async function POST(request) {
       hook5: meta.hook5 || null,
       hook6: meta.hook6 || null,
       splitDropPct: meta.splitDropPct,
+      topMotion,
     });
     // إلحاق توكن الرندر بكل روابط /api/video — Puppeteer بلا كوكي جلسة،
     // والتوكن مربوط بهذا المشروع فقط (انظر middleware).

@@ -33,7 +33,7 @@ export async function GET(request) {
 
   // بند ٤ (data-driven): نفس قاعدة الرندر حرفياً — العلم الصريح يتغلب، وإلا
   // نستدل بوجود هدلاين فعلي.
-  const isOverlayMode = meta.mode === "split-broll" || meta.mode === "broll-only";
+  const isOverlayMode = meta.mode === "split-broll" || meta.mode === "broll-only" || meta.mode === "split-motion";
   const hookOn = meta.hookEnabled === true ? true
     : meta.hookEnabled === false ? false
     : !!(headlines && headlines[0]);
@@ -58,10 +58,26 @@ export async function GET(request) {
     captionStyle, hookStyle, noHook, fontFamily,
   });
 
-  const html = buildCaptionPreviewHtml({
+  let html = buildCaptionPreviewHtml({
     parts, totalSec, fontsCss,
     gsapSrc: "/motion/hyperframes/lib/gsap.min.js",
   });
+
+  // ?loop=1 — معاينة هوفر ذاتية التشغيل لشكل الكابشن. **خلفية صورة خفيفة تُحمّل
+  // فوراً** (بدل بثّ فيديو المشروع الثقيل ٤٠-٨٥ميقا عند كل هوفر — غير مناسب لـ
+  // SaaS ولا يُفكّ ترميزه بموثوقية)، والكابشن يتحرّك فوقها بساعة مستقلة (rAF)
+  // فلا يفرَغ أبداً. فتبان مثالاً حيّاً واضحاً لشكل الكابشن على لقطة.
+  if (searchParams.get("loop")) {
+    const loopEnd = Math.min(totalSec || 8, 8).toFixed(3);
+    // خلفية صورة ثابتة (نفس صورة معاينة الموشن الافتراضية) — خفيفة وتُحمّل فوراً.
+    const bgImg = `<img src="/backgrounds/bg-03.jpg" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;" />`;
+    html = html.replace('<div id="root">', `<div id="root">${bgImg}`);
+    // خلفية داكنة تحت كل شيء حتى قبل تحميل الصورة (فلا يظهر أبيض على أبيض).
+    html = html.replace("</head>", `<style>html,body{background:#111;}</style></head>`);
+    // الكابشن يتحرّك بساعة مستقلة دائماً — لا يعتمد على أي ميديا.
+    const driver = `<script>(function(){function go(){var s=window.__CAP_SEEK;if(!s){return setTimeout(go,30);}var W=${loopEnd},t0=null;function f(ts){if(t0==null)t0=ts;var t=(((ts-t0)/1000)%(W+0.6));if(t>W)t=W;s(t);requestAnimationFrame(f);}requestAnimationFrame(f);}go();})();</scr`+`ipt>`;
+    html = html.replace("</body>", driver + "</body>");
+  }
 
   return new Response(html, {
     headers: {

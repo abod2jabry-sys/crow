@@ -1,5 +1,5 @@
 "use client";
-import { useState, useRef, useCallback } from "react";
+import { useState, useRef, useCallback, useMemo, useEffect } from "react";
 import { useRouter } from "next/navigation";
 
 export default function UploadPage() {
@@ -7,8 +7,98 @@ export default function UploadPage() {
   const [files, setFiles] = useState([]);
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState(0);
+  const [statusMsg, setStatusMsg] = useState("");
   const fileInputRef = useRef(null);
   const router = useRouter();
+
+  // #8: لقطات المستخدم الخاصة (منتج/مشاهد) — تُرفع بعد إنشاء المشروع وتُستعمل
+  // كبي رول تلقائياً (analyze-place-user-brolls يُستدعى بعد المعالجة).
+  const [shotFiles, setShotFiles] = useState([]);
+  const [shotDragOver, setShotDragOver] = useState(false);
+  const shotInputRef = useRef(null);
+  // روابط معاينة (صور مصغّرة) للقطات — تُلغى عند التغيير لتفادي التسريب.
+  const shotUrls = useMemo(() => shotFiles.map((f) => URL.createObjectURL(f)), [shotFiles]);
+  useEffect(() => () => shotUrls.forEach((u) => URL.revokeObjectURL(u)), [shotUrls]);
+  const handleShots = useCallback((fileList) => {
+    const valid = Array.from(fileList).filter(f =>
+      f.type.startsWith("video/") || f.name.match(/\.(mp4|mov|webm|mkv|m4v)$/i)
+    );
+    setShotFiles(prev => [...prev, ...valid].slice(0, 10));
+  }, []);
+  const removeShot = useCallback((idx) => setShotFiles(prev => prev.filter((_, i) => i !== idx)), []);
+  const uploadShots = useCallback(async (projectId) => {
+    if (!shotFiles.length) return;
+    setStatusMsg("جاري رفع لقطاتك...");
+    const failed = [];
+    for (const f of shotFiles) {
+      try {
+        const fd = new FormData();
+        fd.append("projectId", projectId);
+        fd.append("file", f);
+        const res = await fetch("/api/project/upload-user-broll", { method: "POST", body: fd });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.error) failed.push(`${f.name}: ${data.error || "فشل الرفع"}`);
+      } catch (e) { failed.push(`${f.name}: ${e.message}`); }
+    }
+    if (failed.length) alert("⚠ بعض اللقطات ما اترفعت:\n" + failed.join("\n"));
+  }, [shotFiles]);
+
+  // رفع ملف واحد (chunked للكبير، مباشر للصغير) ويرجّع projectId. يُعاد استخدامه
+  // للفيديو الأساسي وللفيديوهات الإضافية (كلٌّ مشروع مؤقّت يُدمج ثم يُحذف).
+  const uploadOne = useCallback(async (file, mode, onProg) => {
+    // 8MB: يبقى تحت سقف جسم الطلب عبر middleware في Next 16 (~10MB) وخفيف على الذاكرة.
+    const CHUNK_SIZE = 8 * 1024 * 1024;
+    if (file.size > CHUNK_SIZE) {
+      const initRes = await fetch("/api/upload-chunked", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ fileName: file.name, fileSize: file.size, action: "init", mode }),
+      });
+      const { projectId } = await initRes.json();
+      if (!projectId) throw new Error("فشل بدء الرفع");
+      const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
+      for (let i = 0; i < totalChunks; i++) {
+        const chunk = file.slice(i * CHUNK_SIZE, Math.min((i + 1) * CHUNK_SIZE, file.size));
+        const cf = new FormData();
+        cf.append("chunk", chunk); cf.append("projectId", projectId);
+        cf.append("chunkIndex", i.toString()); cf.append("totalChunks", totalChunks.toString());
+        const r = await fetch("/api/upload-chunked", { method: "PUT", body: cf });
+        if (!r.ok) throw new Error(`فشل رفع الجزء ${i + 1}`);
+        onProg?.(Math.round(((i + 1) / totalChunks) * 95));
+      }
+      const fr = await fetch("/api/upload-chunked", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ projectId, fileName: file.name, action: "finalize" }),
+      });
+      const res = await fr.json();
+      if (res.error) throw new Error(res.error);
+      onProg?.(100);
+      return projectId;
+    }
+    const fd = new FormData();
+    fd.append("video", file);
+    const response = await new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProg?.(Math.round((e.loaded / e.total) * 100)); };
+      xhr.onload = () => { xhr.status === 200 ? resolve(JSON.parse(xhr.responseText)) : reject(new Error("فشل الرفع")); };
+      xhr.onerror = () => reject(new Error("خطأ بالاتصال"));
+      xhr.open("POST", "/api/upload?mode=" + encodeURIComponent(mode));
+      xhr.send(fd);
+    });
+    return response.projectId;
+  }, []);
+
+  // دمج: الفيديوهات الإضافية (مشاريع مؤقّتة) تُدمج على المشروع الأساسي بالترتيب
+  // فتصير فيديو واحد متّصل، ثم تُحذف المؤقّتة. الفيديو الواحد لا يمرّ من هنا.
+  const concatExtras = useCallback(async (projectId, extraProjectIds) => {
+    if (!extraProjectIds?.length) return;
+    setStatusMsg("جاري دمج الفيديوهات في فيديو واحد...");
+    try {
+      await fetch("/api/project/concat-extra-videos", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ projectId, extraProjectIds }),
+      });
+    } catch { /* best-effort — يكمل بالفيديو الأول لو فشل الدمج */ }
+  }, []);
 
   const handleFiles = useCallback((fileList) => {
     const validFiles = Array.from(fileList).filter(f =>
@@ -37,76 +127,29 @@ export default function UploadPage() {
     setProgress(0);
 
     // نمط التحرير من الـ URL (?mode=) — يُختار من واجهة المشاريع. الافتراضي "ai".
-    const ALLOWED_MODES = ["ai", "split-broll", "broll-only"];
+    const ALLOWED_MODES = ["ai", "split-broll", "broll-only", "split-motion"];
     const urlMode = typeof window !== "undefined"
       ? new URLSearchParams(window.location.search).get("mode")
       : null;
     const mode = ALLOWED_MODES.includes(urlMode) ? urlMode : "ai";
 
-    const file = files[0];
-    const CHUNK_SIZE = 50 * 1024 * 1024; // 50MB chunks
-
     try {
-      if (file.size > CHUNK_SIZE) {
-        // Large file — chunked upload
-        // Step 1: Init upload
-        const initRes = await fetch("/api/upload-chunked", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ fileName: file.name, fileSize: file.size, action: "init", mode }),
-        });
-        const { projectId, uploadId } = await initRes.json();
-        if (!projectId) throw new Error("فشل بدء الرفع");
+      // الفيديو الأساسي — نفس الأسلوب القديم تماماً (فيديو واحد = بلا دمج).
+      const mainId = await uploadOne(files[0], mode, setProgress);
 
-        // Step 2: Upload chunks
-        const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
-        for (let i = 0; i < totalChunks; i++) {
-          const start = i * CHUNK_SIZE;
-          const end = Math.min(start + CHUNK_SIZE, file.size);
-          const chunk = file.slice(start, end);
-
-          const chunkForm = new FormData();
-          chunkForm.append("chunk", chunk);
-          chunkForm.append("projectId", projectId);
-          chunkForm.append("chunkIndex", i.toString());
-          chunkForm.append("totalChunks", totalChunks.toString());
-
-          const chunkRes = await fetch("/api/upload-chunked", { method: "PUT", body: chunkForm });
-          if (!chunkRes.ok) throw new Error(`فشل رفع الجزء ${i + 1}`);
-          setProgress(Math.round(((i + 1) / totalChunks) * 95));
+      // فيديوهات إضافية (فيديوهين فأكثر) → مشاريع مؤقّتة ثم دمج بالترتيب على الأساسي.
+      if (files.length > 1) {
+        const extraIds = [];
+        for (let i = 1; i < files.length; i++) {
+          setStatusMsg(`جاري رفع الفيديو ${i + 1} من ${files.length}...`);
+          setProgress(0);
+          extraIds.push(await uploadOne(files[i], mode, setProgress));
         }
-
-        // Step 3: Finalize
-        const finalRes = await fetch("/api/upload-chunked", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ projectId, fileName: file.name, action: "finalize" }),
-        });
-        const result = await finalRes.json();
-        if (result.error) throw new Error(result.error);
-        setProgress(100);
-        router.push(`/processing/${projectId}`);
-      } else {
-        // Small file — direct upload with XHR
-        const formData = new FormData();
-        formData.append("video", file);
-
-        const response = await new Promise((resolve, reject) => {
-          const xhr = new XMLHttpRequest();
-          xhr.upload.onprogress = (e) => {
-            if (e.lengthComputable) setProgress(Math.round((e.loaded / e.total) * 100));
-          };
-          xhr.onload = () => {
-            if (xhr.status === 200) resolve(JSON.parse(xhr.responseText));
-            else reject(new Error("فشل الرفع"));
-          };
-          xhr.onerror = () => reject(new Error("خطأ بالاتصال"));
-          xhr.open("POST", "/api/upload?mode=" + encodeURIComponent(mode));
-          xhr.send(formData);
-        });
-
-        router.push(`/processing/${response.projectId}`);
+        await concatExtras(mainId, extraIds);
       }
+
+      await uploadShots(mainId);
+      router.push(`/processing/${mainId}`);
     } catch (err) {
       alert("حصل خطأ أثناء الرفع: " + err.message);
       setUploading(false);
@@ -199,24 +242,72 @@ export default function UploadPage() {
                 )}
               </div>
             ))}
-            {!uploading ? (
-              <div style={{ display: "flex", gap: "8px", justifyContent: "flex-end" }}>
-                <button className="btn btn-ghost btn-sm" onClick={() => { setFiles([]); fileInputRef.current.value = ""; }}>إعادة</button>
-                <button className="btn btn-primary" onClick={handleUpload}>
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                    <polyline points="17 1 21 5 17 9" />
-                    <path d="M3 11V9a4 4 0 0 1 4-4h14" />
-                  </svg>
-                  ابدأ المعالجة ({files.length} ملف{files.length > 1 ? "ات" : ""})
-                </button>
-              </div>
-            ) : (
-              <div style={{ minWidth: "120px" }}>
-                <div style={{ fontSize: "var(--font-sm)", color: "var(--text-secondary)", marginBottom: "4px", textAlign: "center" }}>{progress}%</div>
-                <div className="progress-bar"><div className="progress-bar-fill" style={{ width: `${progress}%` }} /></div>
+            {files.length > 1 && !uploading && (
+              <div style={{ fontSize: "var(--font-xs)", color: "var(--accent)", textAlign: "right", padding: "2px 4px" }}>
+                ℹ️ بيتم دمج الـ{files.length} فيديوهات بالترتيب في فيديو واحد متّصل.
               </div>
             )}
           </div>
+        )}
+
+        {/* لقطاتك الخاصة (B-roll) — أوضح/أكبر + صور مصغّرة + سحب-إفلات. يفهمها الـAI ويوزّعها. */}
+        {files.length > 0 && !uploading && (
+          <div className="fade-in" style={{ marginTop: "16px", textAlign: "right" }}>
+            <div style={{ fontWeight: 700, fontSize: "15px", marginBottom: "4px" }}>🎬 لقطاتك الخاصة (B-roll) — اختياري</div>
+            <div style={{ fontSize: "var(--font-xs)", color: "var(--text-secondary)", marginBottom: "10px", lineHeight: 1.6 }}>
+              ارفع لقطات منتجك أو مشاهد تبيها تظهر — يفهمها الذكاء الاصطناعي ويوزّعها في الأماكن المناسبة تلقائياً. (حتى ١٠ لقطات، ٦٠ ثانية للقطة)
+            </div>
+            <input ref={shotInputRef} type="file" accept="video/*" multiple style={{ display: "none" }} onChange={(e) => handleShots(e.target.files)} />
+            <div
+              onClick={() => shotInputRef.current?.click()}
+              onDragOver={(e) => { e.preventDefault(); setShotDragOver(true); }}
+              onDragLeave={() => setShotDragOver(false)}
+              onDrop={(e) => { e.preventDefault(); setShotDragOver(false); handleShots(e.dataTransfer.files); }}
+              style={{
+                border: `2px dashed ${shotDragOver ? "var(--accent)" : "var(--border)"}`,
+                borderRadius: "14px", padding: "22px 16px", textAlign: "center", cursor: "pointer",
+                background: shotDragOver ? "rgba(201,160,78,0.08)" : "var(--bg-secondary)",
+                transition: "border-color .15s, background .15s",
+              }}
+            >
+              <div style={{ fontSize: "26px", marginBottom: "6px" }}>🎞️</div>
+              <div style={{ fontSize: "var(--font-sm)", fontWeight: 700 }}>اسحب لقطاتك هنا أو اضغط للاختيار</div>
+              <div style={{ fontSize: "var(--font-xs)", color: "var(--text-tertiary)", marginTop: "4px" }}>{shotFiles.length}/10 لقطات</div>
+            </div>
+            {shotFiles.length > 0 && (
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(110px, 1fr))", gap: "10px", marginTop: "12px" }}>
+                {shotFiles.map((f, i) => (
+                  <div key={i} style={{ position: "relative", borderRadius: "10px", overflow: "hidden", background: "#000", border: "1px solid var(--border)" }}>
+                    <video src={shotUrls[i]} muted preload="metadata" playsInline style={{ width: "100%", height: "82px", objectFit: "cover", display: "block" }} />
+                    <div style={{ fontSize: "10px", color: "var(--text-secondary)", padding: "4px 6px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", direction: "ltr", textAlign: "left" }}>{f.name}</div>
+                    <button onClick={(e) => { e.stopPropagation(); removeShot(i); }} style={{ position: "absolute", top: "4px", left: "4px", width: "20px", height: "20px", borderRadius: "50%", border: "none", background: "rgba(0,0,0,0.65)", color: "#fff", fontSize: "12px", cursor: "pointer", lineHeight: 1 }}>✕</button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* زر البدء — تحت كل شي (بعد الفيديو واللقطات) */}
+        {files.length > 0 && (
+          !uploading ? (
+            <div style={{ display: "flex", gap: "8px", justifyContent: "flex-end", marginTop: "16px" }}>
+              <button className="btn btn-ghost btn-sm" onClick={() => { setFiles([]); setShotFiles([]); if (fileInputRef.current) fileInputRef.current.value = ""; }}>إعادة</button>
+              <button className="btn btn-primary" onClick={handleUpload}>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  <polyline points="17 1 21 5 17 9" />
+                  <path d="M3 11V9a4 4 0 0 1 4-4h14" />
+                </svg>
+                ابدأ المعالجة ({files.length} فيديو{shotFiles.length ? ` + ${shotFiles.length} لقطة` : ""})
+              </button>
+            </div>
+          ) : (
+            <div style={{ marginTop: "16px" }}>
+              <div style={{ fontSize: "var(--font-sm)", color: "var(--text-secondary)", marginBottom: "4px", textAlign: "center" }}>{progress}%</div>
+              <div className="progress-bar"><div className="progress-bar-fill" style={{ width: `${progress}%` }} /></div>
+              {statusMsg && <div style={{ fontSize: "var(--font-xs)", color: "var(--text-secondary)", marginTop: "6px", textAlign: "center" }}>{statusMsg}</div>}
+            </div>
+          )
         )}
 
         {/* Features */}

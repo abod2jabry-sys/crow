@@ -20,7 +20,7 @@ export async function POST(request) {
     const contentType = request.headers.get("content-type") || "";
     const contentLength = parseInt(request.headers.get("content-length") || "0");
     // نمط التحرير يُمرّر كـ query param (?mode=) لأن الـ body multipart يُحلّل يدوياً.
-    const ALLOWED_MODES = ["ai", "split-broll", "broll-only"];
+    const ALLOWED_MODES = ["ai", "split-broll", "broll-only", "split-motion"];
     const reqMode = new URL(request.url).searchParams.get("mode");
     const mode = ALLOWED_MODES.includes(reqMode) ? reqMode : "ai";
     console.log(`[Upload] Starting... Content-Length: ${(contentLength / 1024 / 1024).toFixed(0)}MB`);

@@ -98,10 +98,11 @@ const TOOLS = [
       type: "object",
       properties: {
         segmentIndex: { type: "number" },
+        time: { type: "number", description: "الوقت بالثواني لموضع اللقطة (ضمن نطاق المقطع المعروض في القائمة). **حدّده دائماً** للّحظة الدقيقة المقصودة — خصوصاً لو المقطع طويل ويغطّي عدة أفكار. بدونه اللقطة تروح لبداية المقطع (الهوك) وتطلع بالمكان الغلط." },
         brollKeywords: { type: "string", description: "كلمات بحث Pexels بالإنجليزية: 2-4 كلمات تصف **مشهداً ملموساً قابلاً للتصوير** مشتقاً من نية المستخدم + معنى الجملة + موضوع الفيديو (مو ترجمة حرفية لكلام المستخدم). كلمات إيجابية فقط — ممنوع كلمات النفي مثل -woman (الاستبعاد يتم بفحص بصري تلقائي). مثال: 'coffee cup brewing'" },
         type: { type: "string", enum: ["broll", "split"], description: "broll = ملء الشاشة، split = سبلت سكرين" },
       },
-      required: ["segmentIndex", "brollKeywords"],
+      required: ["segmentIndex", "brollKeywords", "time"],
     },
   },
   {
@@ -111,10 +112,11 @@ const TOOLS = [
       type: "object",
       properties: {
         segmentIndex: { type: "number", description: "رقم المقطع — يجب يكون 2 أو أكبر" },
+        time: { type: "number", description: "الوقت بالثواني لموضع الصورة (ضمن نطاق المقطع المعروض). **حدّده دائماً** للّحظة الدقيقة المقصودة — بدونه الصورة تروح لبداية المقطع وتطلع بالمكان الغلط." },
         query: { type: "string", description: "اسم الشخصية / التطبيق / العلامة بالعربي أو الإنجليزي. مثال: 'Steve Jobs'، 'سناب شات'، 'iPhone 15'، 'Apple logo'" },
         type: { type: "string", enum: ["broll", "split"], description: "broll = ملء الشاشة، split = سبلت سكرين (المتحدث فوق + الصورة تحت)" },
       },
-      required: ["segmentIndex", "query"],
+      required: ["segmentIndex", "query", "time"],
     },
   },
   {
@@ -230,8 +232,8 @@ const TOOL_TO_ACTION = {
   split_at_time: (input) => ({ type: "split", time: input.time }),
   seek_to: (input) => ({ type: "seek", time: input.time }),
   add_motion: (input) => ({ type: "add_motion", segmentIndex: input.segmentIndex, motionType: input.motionType, description: input.motionDescription }),
-  add_broll: (input) => ({ type: "add_broll_pexels", segmentIndex: input.segmentIndex, brollKeywords: input.brollKeywords, brollType: input.type || "broll" }),
-  add_image: (input) => ({ type: "add_image", segmentIndex: input.segmentIndex, query: input.query, brollType: input.type || "broll" }),
+  add_broll: (input) => ({ type: "add_broll_pexels", segmentIndex: input.segmentIndex, time: input.time, brollKeywords: input.brollKeywords, brollType: input.type || "broll" }),
+  add_image: (input) => ({ type: "add_image", segmentIndex: input.segmentIndex, time: input.time, query: input.query, brollType: input.type || "broll" }),
   remove_motion: (input) => ({ type: "remove_motion", motionIndex: input.motionIndex }),
   replace_broll: (input) => ({ type: "replace_broll", time: input.time, keywords: input.keywords }),
   regenerate_motion: (input) => ({ type: "regenerate_motion", time: input.time, newDescription: input.newDescription }),
@@ -398,6 +400,7 @@ ${headlineInfo || "(لا يوجد)"}
 - **حد الاقتراح في أي تحليل واحد: ٣ موشن كحد أقصى و٣ بي رول كحد أقصى.** لا تتجاوزها أبداً — اختر أقوى ٣ لحظات لكل نوع فقط.
 - 🚫 **ممنوع تماماً الهوك**: الجملتان الأوليان (segmentIndex 0 و 1، أول ~6 ثواني) **محظورة نهائياً** — لا تقترح ولا تضف أي موشن/بي رول/سبلت/صورة عليها أبداً، مهما كان السبب. ابدأ اقتراحاتك من الجملة الثالثة فما بعد.
 - 🚫 **ممنوع التداخل مع الموجود**: قبل أي اقتراح، **راجع قائمة "الأوقات المشغولة" أعلاه**. لو اللحظة فيها لقطة (clip) أصلاً، **لا تقترح ولا تضع فوقها شي**. حلّل الفيديو وأنت تعرف اللقطات الموجودة فعلاً — الأماكن المشغولة ليست خيارات. الاستثناء الوحيد: لو عندك فكرة **أفضل فعلاً** للقطة موجودة → قل صراحة "عندي فكرة أحسن، أستبدل اللقطة؟" واستبدلها فقط لو وافق (replace_broll للبي رول، أو remove ثم add). لا تضف فوقها بصمت أبداً.
+- 🕐 **حدّد \`time\` دائماً** في add_broll و add_image: الوقت بالثواني للّحظة المقصودة من نطاق المقطع المعروض في القائمة أعلاه. بدونه اللقطة تروح لبداية المقطع وتطلع بالمكان الغلط. مثال: مقطع "[3.0s-52.0s]" وتبي لقطة عند ذكر "الجبال" بثانية 28 → مرّر time: 28.
 - **Pexels/AI أولاً**: أي مفهوم عام (طبي، علمي، طبيعة، طعام، تقنية) استعمل add_broll مباشرة — لا تطلب من المستخدم رفع صورة إلا لشي شخصي (منتجه، فاتورته، شهادته).
 
 ## 🗣️ لغة بسيطة للعامة (إلزامي):
@@ -454,7 +457,11 @@ ${headlineInfo || "(لا يوجد)"}
 - ❌ **مفاهيم عامة** (تقنية، صحة، طبيعة) → Pexels.
 - ❌ مع أي \`add_motion\` — الموشن ما يحتاج صورة من المستخدم.
 
-${isOverlayMode ? `## 🎛️ نمط المشروع: ${projectMode} (إلزامي — يغيّر قواعد التحليل)
+${projectMode === "split-motion" ? `## 🎛️ نمط المشروع: سبلت موشن (إلزامي — يغيّر قواعد التحليل)
+المتكلم بالنصف السفلي طوال الفيديو، والنصف العلوي موشن جرافيك متواصل **يتولّد تلقائياً** (ليس من motion_codes).
+- 🚫 **ممنوع اقتراح أو إضافة موشن جرافيكس أو لقطات بيرول/سبلت نهائياً** — الطبقة العلوية مُدارة تلقائياً.
+- ركّز تحليلك الأولي على جودة القص (تكرارات/سكتات متبقية) والكابشن فقط، بقائمة نقطية قصيرة.
+` : isOverlayMode ? `## 🎛️ نمط المشروع: ${projectMode} (إلزامي — يغيّر قواعد التحليل)
 هذا المشروع من نمط **${projectMode === "broll-only" ? "بيرول كامل" : "سبلت + بيرول"}**: كل الفيديو مغطّى بلقطات ${projectMode === "broll-only" ? "بيرول ملء الشاشة" : "سبلت"} تتابع الكلام.
 - 🚫 **ممنوع اقتراح أو إضافة موشن جرافيكس نهائياً** في هذا النمط — لا تذكر كلمة "موشن" في أي اقتراح.
 - قاعدة الهوك (segmentIndex 0 و1 محظورة) **لا تنطبق** هنا إلا إذا كان فيه هوك مفعّل.

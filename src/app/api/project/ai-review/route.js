@@ -59,7 +59,14 @@ export async function POST(request) {
     } catch {}
     const isOverlayMode = projectMode === "split-broll" || projectMode === "broll-only";
 
-    const focusBlock = isOverlayMode
+    const focusBlock = projectMode === "split-motion"
+      ? `## نمط المشروع: سبلت موشن — المتكلم بالنصف السفلي وفوقه موشن متواصل يتولّد تلقائياً. 🚫 ممنوع اقتراح موشن جرافيكس أو لقطات بيرول/سبلت نهائياً (الطبقة العلوية مُدارة تلقائياً).
+
+## ركّز على:
+
+1. **جودة القص فقط**: تكرارات أو سكتات أو ثرثرة متبقية → سطر واحد لكل ملاحظة مع وقتها.
+2. **الكابشن**: كلمة مفرّغة غلط أو توقيت منحرف → ملاحظة قصيرة.`
+      : isOverlayMode
       ? `## نمط المشروع: ${projectMode} — كل الفيديو مغطّى بلقطات ${projectMode === "broll-only" ? "بيرول" : "سبلت"}. 🚫 ممنوع اقتراح موشن جرافيكس نهائياً.
 
 ## ركّز على:

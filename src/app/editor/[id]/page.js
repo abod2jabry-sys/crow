@@ -79,7 +79,7 @@ export default function EditorPage({ params }) {
   // يبدّل لـ"أصلي" يدوياً بعدها لو احتاج يعدّل القص.
   const modeViewAppliedRef = useRef(false);
   useEffect(() => {
-    if (!modeViewAppliedRef.current && (project?.mode === "split-broll" || project?.mode === "broll-only")) {
+    if (!modeViewAppliedRef.current && (project?.mode === "split-broll" || project?.mode === "broll-only" || project?.mode === "split-motion")) {
       modeViewAppliedRef.current = true;
       setMergedView(true);
     }

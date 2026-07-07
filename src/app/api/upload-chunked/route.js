@@ -19,7 +19,7 @@ export const maxDuration = 600;
 export async function POST(request) {
   try {
     const { action, projectId, fileName, fileSize, mode: reqMode } = await request.json();
-    const ALLOWED_MODES = ["ai", "split-broll", "broll-only"];
+    const ALLOWED_MODES = ["ai", "split-broll", "broll-only", "split-motion"];
     const mode = ALLOWED_MODES.includes(reqMode) ? reqMode : "ai";
 
     if (action === "init") {

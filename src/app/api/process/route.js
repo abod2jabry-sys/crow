@@ -3,6 +3,7 @@ import { readFile, writeFile, stat } from "fs/promises";
 import { join } from "path";
 import { exec } from "child_process";
 import { analyzeContextAndHeadlines, proposeMotion, proposeUniformOverlays, splitLongSplitProposals, generateMotionCode } from "./ai-helpers";
+import { generateTopMotion } from "@/lib/topmotion";
 import { getFontFamily, DEFAULT_FONT_ID } from "@/lib/fonts";
 import { claudeChat, lightModel } from "@/lib/claude";
 import { internalHeaders } from "@/lib/internal-key";
@@ -278,18 +279,30 @@ async function transcribeAudio(projectDir) {
       // التوقيت — فيغطّي كل الفيديو مع بقاء نفس المودل.
       const durOut = await runCmd(`ffprobe -v error -show_entries format=duration -of csv=p=0 "${audioPath}"`);
       const audioDur = parseFloat((durOut.stdout || "").trim()) || 0;
-      const CHUNK = 60, OVERLAP = 3; // مقاطع أقصر = تغطية أكمل (Scribe يسقط في الطويل)
+      // مقاطع أقصر = تغطية أكمل: Scribe v2 «يطوي» التكرار الفوري (التيكات المعادة)
+      // ويُسقط ثوانيَ من الكلام على المقاطع الطويلة. 60s كان يُسقط تيكات كاملة
+      // (مثبت: فجوة ١٣ث لثلاث إعادات للجملة الافتتاحية). 30s يلتقطها كلها.
+      const CHUNK = 30, OVERLAP = 3;
       const chunkPath = join(projectDir, "_stt_chunk.wav");
       const elevenChunk = async (startSec, durSec) => {
         await runCmd(`ffmpeg -y -ss ${startSec.toFixed(3)} -t ${durSec.toFixed(3)} -i "${audioPath}" -ac 1 -ar 16000 "${chunkPath}" -loglevel error`);
         const cmd = `curl -s -X POST "https://api.elevenlabs.io/v1/speech-to-text" -H "xi-api-key: ${elevenLabsKey}" -F "file=@${chunkPath}" -F "model_id=scribe_v2" -F "tag_audio_events=false" -F "diarize=false" -F "timestamps_granularity=word"`;
-        const { stdout } = await runCmd(cmd);
-        const resp = JSON.parse(stdout || "{}");
-        if (resp.detail || resp.error) throw new Error(resp.detail || resp.error || "ElevenLabs error");
-        // أزِح توقيت كل كلمة بمقدار بداية المقطع في الملف الأصلي.
-        return (resp.words || []).map((w) => (w.type === "word" && w.start != null)
-          ? { ...w, start: w.start + startSec, end: (w.end ?? w.start) + startSec }
-          : w);
+        // retry بتأخير متصاعد: Scribe يرجع خطأ/فراغ عند الضغط (rate-limit) — نعيد
+        // المحاولة حتى ٣ مرّات قبل أن نعتبر المقطع صامتاً فعلاً.
+        let lastErr = null;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          if (attempt > 0) await new Promise((r) => setTimeout(r, 1200 * attempt));
+          const { stdout } = await runCmd(cmd);
+          let resp;
+          try { resp = JSON.parse(stdout || "{}"); } catch { resp = {}; }
+          if (resp.detail || resp.error) { lastErr = resp.detail || resp.error; continue; }
+          const words = (resp.words || []).map((w) => (w.type === "word" && w.start != null)
+            ? { ...w, start: w.start + startSec, end: (w.end ?? w.start) + startSec }
+            : w);
+          if (words.some((w) => w.type === "word") || durSec < 2 || attempt === 2) return words;
+        }
+        if (lastErr) throw new Error(String(lastErr));
+        return [];
       };
       let rw;
       if (audioDur <= CHUNK + 8) {
@@ -308,6 +321,29 @@ async function transcribeAudio(projectDir) {
         // رتّب زمنياً + أزِل تكرار مناطق التداخل (نفس النص يبدأ خلال 0.5ث من السابق).
         const wonly = all.filter((w) => w.type === "word" && w.start != null).sort((a, b) => a.start - b.start);
         rw = wonly.filter((w, i) => !(i > 0 && (wonly[i - 1].text || "").trim() === (w.text || "").trim() && Math.abs(wonly[i - 1].start - w.start) < 0.5));
+      }
+
+      // ── تمريرة ملء الفجوات ── Scribe يسقط كلمات حتى داخل المقاطع (مثبت: فجوة
+      // فيها ٣-٤ كلمات تُفرَّغ كاملة معزولة، غير حتمي). فحص الصوت (mean/max) لا
+      // يميّز الكلام الهادئ عن الصمت (وقفة فيها transient عالٍ)، فالطريقة الموثوقة
+      // الوحيدة: نعيد تفريغ **كل** فجوة ≥4ث معزولة — الصامتة ترجع صفر بلا ضرر.
+      {
+        const wl = rw.filter((w) => w.type === "word" && w.start != null).sort((a, b) => a.start - b.start);
+        const fills = [];
+        for (let i = 0; i < wl.length - 1 && fills.length < 80; i++) {
+          const gs = wl[i].end, ge = wl[i + 1].start;
+          if (ge - gs < 4) continue;
+          try {
+            const gw = (await elevenChunk(Math.max(0, gs - 0.3), (ge - gs) + 0.6))
+              .filter((w) => w.type === "word" && w.start != null);
+            fills.push(...gw);
+          } catch { /* فشل فجوة واحدة لا يوقف الباقي */ }
+        }
+        if (fills.length) {
+          console.log(`[transcribe] ملء الفجوات: +${fills.length} كلمة`);
+          const merged = [...wl, ...fills].sort((a, b) => a.start - b.start);
+          rw = merged.filter((w, i) => !(i > 0 && (merged[i - 1].text || "").trim() === (w.text || "").trim() && Math.abs(merged[i - 1].start - w.start) < 0.5));
+        }
       }
       await runCmd(`rm -f "${chunkPath}"`);
       // ElevenLabs returns "word" and "spacing"/"audio_event" entries.
@@ -356,7 +392,7 @@ async function transcribeAudio(projectDir) {
         }
         return true;
       });
-      console.log(`[transcribe] ElevenLabs Scribe v2: ${words.length} words (${filteredCount} fillers removed, lang=${resp.language_code || "?"} confidence=${resp.language_probability ?? "?"})`);
+      console.log(`[transcribe] ElevenLabs Scribe v2: ${words.length} words (${filteredCount} fillers removed)`);
     } catch (e) {
       console.error("[transcribe] ElevenLabs failed:", e.message);
       words = null;
@@ -2487,7 +2523,22 @@ export async function POST(request) {
         const mode = meta.mode || "ai";
         let headlines = [];
         let motionProposals = [];
-        if (mode === "split-broll" || mode === "broll-only") {
+        if (mode === "split-motion") {
+          // نمط «سبلت موشن»: لا هوك ولا لقطات — المتكلم بالنصف السفلي طوال
+          // الفيديو، والنصف العلوي composition موشن متواصل يتولّد بكود مخصص
+          // لكل مشهد (جملة) في src/lib/topmotion.js. لا motion_codes هنا.
+          motionProposals = [];
+          try {
+            const tm = await generateTopMotion(projectDir, projectId);
+            meta.topMotion = tm;
+            console.log(`[Step5] topmotion: ${tm.scenes} مشهد (${tm.aiScenes} AI) على ${tm.durationSec.toFixed(1)}ث`);
+          } catch (e) {
+            // لا نكسر البايبلاين — المعاينة تعيد المحاولة تلقائياً عبر
+            // /api/project/generate-topmotion عند فتح المحرر.
+            console.error("[Step5] topmotion generation failed:", e?.message || e);
+            meta.topMotion = { error: e?.message || String(e), failedAt: Date.now() };
+          }
+        } else if (mode === "split-broll" || mode === "broll-only") {
           // النمطان الجديدان: لا هوك (headlines فارغة)، overlay موحّد لكل segment.
           motionProposals = await proposeUniformOverlays(
             projectId, segData5.segments, mode === "split-broll" ? "split" : "broll"

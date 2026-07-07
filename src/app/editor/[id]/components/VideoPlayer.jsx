@@ -1,7 +1,7 @@
 "use client";
 import { memo, useEffect, useCallback, useMemo, useRef } from "react";
 import { getFontFamily, DEFAULT_FONT_ID } from "@/lib/fonts";
-import { computeOverlayPlan } from "@/lib/overlay-timing";
+import { computeOverlayPlan, computeSplitRuns } from "@/lib/overlay-timing";
 import { handoffTransformCss } from "@/lib/motion-handoff";
 import { ACCUM, easeOutExpo } from "@/lib/accum-hook";
 import HyperframesMotionOverlay from "./HyperframesMotionOverlay";
@@ -10,9 +10,29 @@ import LiveCriticalMomentOverlay from "./LiveCriticalMomentOverlay";
 import LiveCaptionsOverlay from "./LiveCaptionsOverlay";
 import LiveHeadlineOverlay from "./LiveHeadlineOverlay";
 import LiveHookOverlay from "./LiveHookOverlay";
+import LiveHook5Overlay from "./LiveHook5Overlay";
+import LiveHook6Overlay from "./LiveHook6Overlay";
 import LiveBrollOverlay from "./LiveBrollOverlay";
+import LiveTopMotionOverlay from "./LiveTopMotionOverlay";
 import LiveIconsOverlay from "./LiveIconsOverlay";
 import LiveAudioOverlay from "./LiveAudioOverlay";
+
+// نسبة نزول المتكلم (%) عند وقت إخراج معيّن مع سلاسل السبلت — نفس منحنى الرندر
+// (#cut y=25% مع حواف FADE، نزول فوري لو السلسلة من البداية، بقاء حتى النهاية).
+const SPLIT_FADE_SEC = 0.18;
+function splitShiftPct(out, splitRuns, totalSec, dropPct) {
+  // النسبة من تحليل الوجه (dropPct 0-1) وإلا ٢٥٪ — نفس قيمة الرندر (meta.splitDropPct).
+  const pct = dropPct > 0 ? dropPct * 100 : 25;
+  for (const r of splitRuns || []) {
+    if (out < r.startSec || out > r.endSec) continue;
+    const startsVideo = r.startSec < 0.5;
+    const endsVideo = totalSec > 0 && r.endSec >= totalSec - 0.1;
+    const fadeIn = startsVideo ? 1 : Math.min(1, (out - r.startSec) / SPLIT_FADE_SEC);
+    const fadeOut = endsVideo ? 1 : Math.min(1, (r.endSec - out) / SPLIT_FADE_SEC);
+    return pct * Math.max(0, Math.min(fadeIn, fadeOut));
+  }
+  return 0;
+}
 
 function VideoPlayer({
   projectId, videoKey, showOriginal, setShowOriginal,
@@ -56,6 +76,49 @@ function VideoPlayer({
       .filter((e) => e.m?.engine === "template" && !e.m?.noKineticHandoff)
       .map((e) => ({ startSec: e.startSec, endSec: e.endSec }));
   }, [project?.motionCodes, project?.segmentData, project?.videoInfo]);
+
+  // سلاسل السبلت (نزول المتكلم) — يملكها VideoPlayer (حلقة rAF أدناه) ويركّبها مع
+  // الـhandoff على نفس عنصر الفيديو، بدل ما يكتبها LiveBrollOverlay فيمسحها الـrAF.
+  const splitRuns = useMemo(() => {
+    const segments = project?.segmentData?.segments || [];
+    const fps = project?.videoInfo?.fps || 30;
+    // نمط «سبلت موشن»: النصف العلوي موشن متواصل — المتكلم نازل من أول
+    // الفيديو لآخره (سلسلة واحدة اصطناعية، نفس قاعدة الرندر — معاينة==رندر).
+    if (project?.mode === "split-motion") {
+      const total = segments.reduce((s, seg) => Math.max(s, seg.outputEnd ?? 0), 0);
+      return total > 0 ? [{ startSec: 0, endSec: total }] : [];
+    }
+    const plan = computeOverlayPlan({
+      motionCodes: project?.motionCodes || [], segments, fps,
+      allSplit: project?.mode === "split-broll",
+    });
+    return computeSplitRuns(plan.brolls);
+  }, [project?.motionCodes, project?.segmentData, project?.videoInfo, project?.mode]);
+  const splitTotalSec = useMemo(
+    () => (project?.segmentData?.segments || []).reduce((s, seg) => Math.max(s, seg.outputEnd ?? 0), 0),
+    [project?.segmentData]
+  );
+
+  // #11: احسب نزول السبلت من موضع الوجه مرة واحدة (لو فيه سبلت ولم يُحسب بعد).
+  // يُخزَّن في meta.splitDropPct فيستعمله الرندر أيضاً (تطابق معاينة==رندر).
+  const splitFaceTried = useRef(false);
+  useEffect(() => {
+    if (splitFaceTried.current || !splitRuns.length || project?.splitDropPct != null || !projectId) return;
+    splitFaceTried.current = true;
+    fetch("/api/project/detect-split-face", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ projectId }),
+    })
+      .then((r) => r.json())
+      .then((d) => {
+        if (d && typeof d.splitDropPct === "number" && setProject) {
+          setProject((p) => ({ ...p, splitDropPct: d.splitDropPct, splitFaceCenterY: d.faceCenterY }));
+        }
+      })
+      .catch(() => {});
+  }, [splitRuns, project?.splitDropPct, projectId, setProject]);
+  // ملاحظة: بناء لقطة هوك ٦ (hook6.mp4) يتم من HookSidebar عند اختيار اللوك فقط
+  // (نفس نمط هوك ٥) — لتفادي بناءين متزامنين يتسابقان على meta ويثقلان المعالج.
   // ⚠️ Stabilize customFonts reference. project?.customFonts is a NEW array
   // every render — passing it raw to useEffect/getFontFamily would tear down
   // and recreate the @font-face <style> every render, which (combined with
@@ -134,7 +197,7 @@ function VideoPlayer({
   useEffect(() => {
     const liveView = !showOriginal && !inCompareMode && !previewVideoUrl && isSegmentSkipMode;
     const needZoom = hookStyle === 4;   // opening zoom-out + edge blur
-    if (!liveView || (handoffMotions.length === 0 && !needZoom)) {
+    if (!liveView || (handoffMotions.length === 0 && !needZoom && splitRuns.length === 0)) {
       const v = videoRef?.current;
       if (v) v.style.transform = "";
       if (edgeBlurRef.current) edgeBlurRef.current.style.opacity = "0";
@@ -160,7 +223,12 @@ function VideoPlayer({
           const scale = ACCUM.ZOOM_FROM + (1 - ACCUM.ZOOM_FROM) * ez;
           tf = `scale(${scale.toFixed(4)})`;
         }
-        v.style.transform = tf;
+        // نزول المتكلم مع السبلت — يُركَّب مع الـhandoff على نفس العنصر (مالك واحد)
+        // فلا يُمسح. مطابق لنزول #cut في الرندر (y=25%).
+        const shift = splitShiftPct(out, splitRuns, splitTotalSec, project?.splitDropPct);
+        v.style.transform = shift > 0.01
+          ? `translateY(${shift.toFixed(2)}%)${tf ? " " + tf : ""}`
+          : tf;
       }
       if (needZoom && edgeBlurRef.current) {
         edgeBlurRef.current.style.opacity = String(Math.max(0, 1 - out / ACCUM.EDGE_DUR));
@@ -174,7 +242,7 @@ function VideoPlayer({
       if (v) v.style.transform = "";
       if (edgeBlurRef.current) edgeBlurRef.current.style.opacity = "0";
     };
-  }, [handoffMotions, isSegmentSkipMode, inCompareMode, showOriginal, previewVideoUrl, videoRef, project?.segmentData, hookStyle]);
+  }, [handoffMotions, splitRuns, splitTotalSec, isSegmentSkipMode, inCompareMode, showOriginal, previewVideoUrl, videoRef, project?.segmentData, hookStyle]);
 
   // When compare mode is on, keep the two videos in sync: any play/pause/seek
   // on the main (cut-preview) video is mirrored to the rendered video.
@@ -319,6 +387,16 @@ function VideoPlayer({
               />
             )}
 
+            {/* نمط «سبلت موشن»: الموشن العلوي المتواصل (iframe نصف علوي seek-driven).
+                نفس بوابات بقية الطبقات الحية. */}
+            {!showOriginal && !inCompareMode && !previewVideoUrl && project?.mode === "split-motion" && (
+              <LiveTopMotionOverlay
+                project={project}
+                projectId={projectId}
+                currentTime={currentTime}
+              />
+            )}
+
             {/* HyperFrames live motion overlay — shown only on the cut-preview view.
                 In showOriginal/compare modes the motions are hidden because the
                 user is comparing raw vs final, not previewing edits. */}
@@ -374,6 +452,27 @@ function VideoPlayer({
               />
             )}
 
+            {/* اللوك ٥ — الشخص المعزول فوق B-roll + الجملة كلمة-بكلمة فوقه. */}
+            {!showOriginal && !inCompareMode && !previewVideoUrl && hookStyle === 5 && !noHook && (
+              <LiveHook5Overlay
+                project={project}
+                projectId={projectId}
+                currentTime={currentTime}
+                isPlaying={isPlaying}
+                fontFamily={fontFamily}
+              />
+            )}
+
+            {/* اللوك ٦ — تتبّع وجه + كابشن سطرين مضيء + هايلايت رمادي. */}
+            {!showOriginal && !inCompareMode && !previewVideoUrl && hookStyle === 6 && !noHook && (
+              <LiveHook6Overlay
+                project={project}
+                projectId={projectId}
+                currentTime={currentTime}
+                isPlaying={isPlaying}
+              />
+            )}
+
             {/* Line-md icons (drag/resize). Sits above captions and below
                 headline — same gating as the other overlays. */}
             {!showOriginal && !inCompareMode && !previewVideoUrl && (
@@ -385,8 +484,8 @@ function VideoPlayer({
               />
             )}
 
-            {/* Live headline — first 6s of the cut video. م١٢: مخفي في اللوك ٣ و٤ (بدون هدلاين). */}
-            {!showOriginal && !inCompareMode && !previewVideoUrl && hookStyle !== 3 && hookStyle !== 4 && !noHook && (
+            {/* Live headline — first 6s of the cut video. م١٢: مخفي في اللوك ٣ و٤ و٥ (بدون هدلاين). لوك ٦ يملك هدلاين قابل للتعديل. */}
+            {!showOriginal && !inCompareMode && !previewVideoUrl && hookStyle !== 3 && hookStyle !== 4 && hookStyle !== 5 && !noHook && (
               <LiveHeadlineOverlay
                 project={project}
                 currentTime={currentTime}
