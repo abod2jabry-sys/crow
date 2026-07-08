@@ -15,9 +15,11 @@
 export const FADE_SEC = 0.18;          // نافذة دخول/خروج البي رول والسبلت
 export const PRE_BROLL_SEC = 0.2;      // وميض الترانزيشن يبدأ قبل اللقطة
 export const TRANSITION_BLEND = "lighten";
-// ارتفاع النصف العلوي في السبلت (%) — أقل من ٥٠ ليكون الفيديو الأصلي (المتحدث)
-// أطول/أعلى قليلاً (طلب المالك، يُطبّق على كل أنماط السبلت: بيرول/موشن/AI).
-export const SPLIT_TOP_PCT = 44;
+// السبلت: النصف العلوي يبقى ٥٠٪ (حجم الموشن كامل، بلا تصغير)، لكن يُزاح لأعلى
+// بمقدار SPLIT_TOP_SHIFT_PCT — فيرتفع الموشن قليلاً ويظهر الفيديو الأصلي (المتحدث)
+// أعلى (نشوف منه أكثر من فوق). يُطبّق على كل أنماط السبلت (بيرول/موشن/AI).
+export const SPLIT_TOP_PCT = 50;
+export const SPLIT_TOP_SHIFT_PCT = 6;
 
 const isImage = (fn) => /\.(jpg|jpeg|png|webp|gif)$/i.test(fn || "");
 export { isImage };
@@ -99,7 +101,7 @@ export function buildLayerParts({ projectId, brolls, totalSec, mediaBase = "" })
       const slideIn = !isHookSplit && !hasPrevAdj;
       const slideOut = !hasNextAdj && end < totalSec - 0.1;
       const initY = slideIn ? "transform:translateY(-100%);" : "";
-      clips.push(`<div id="${wid}" style="position:absolute;top:0;left:0;right:0;height:${SPLIT_TOP_PCT}%;overflow:hidden;z-index:20;${initY}">${media}</div>`);
+      clips.push(`<div id="${wid}" style="position:absolute;top:-${SPLIT_TOP_SHIFT_PCT}%;left:0;right:0;height:${SPLIT_TOP_PCT}%;overflow:hidden;z-index:20;${initY}">${media}</div>`);
       if (slideIn) tweens.push(`tl.fromTo("#${wid}", { y: "-100%" }, { y: "0%", duration: ${FADE_SEC}, ease: "power1.out", immediateRender: false }, ${start.toFixed(3)});`);
       if (slideOut) tweens.push(`tl.to("#${wid}", { y: "-100%", duration: ${FADE_SEC}, ease: "power1.in", immediateRender: false }, ${(end - FADE_SEC).toFixed(3)});`);
     } else {
