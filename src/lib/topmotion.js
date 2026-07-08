@@ -155,7 +155,7 @@ function forcedTemplate(text, words) {
 // القوالب العامة (بلا سياق قوي) — تُوزَّع بالتناوب بلا تكرار متتالٍ. طلب المالك:
 // قلّل الأيقونات واعتمد التصميم اليدوي والموشن المعبّر — فالأغلبية جُمل حركية
 // وأشكال، وأيقونة واحدة فقط (wordmark بشارة صغيرة) للتنويع كل عدة مشاهد.
-const GENERIC_POOL = ["kineticPhrase", "markerSweep", "growthReveal", "wordmark", "kineticPhrase", "markerSweep"];
+const GENERIC_POOL = ["bigStatement", "kineticPhrase", "stackLines", "markerSweep", "growthReveal", "bigStatement", "kineticPhrase", "stackLines"];
 
 // أول رقم غربي في النص (للعدّاد) — نحوّل العربية إن لزم.
 function extractNumber(text) {
@@ -386,7 +386,7 @@ const TEMPLATE_ENGINE = `
     '<div id="tm-fit" style="position:absolute;inset:0;overflow:hidden;">' +
       '<div id="tm-stage" style="position:absolute;left:50%;top:50%;width:' + W + 'px;height:' + H + 'px;overflow:hidden;direction:rtl;background:' + c.bg + ';transform:translate(-50%,-50%);transform-origin:center center;">' +
         '<div id="tm-bg" style="position:absolute;inset:0;"></div>' +
-        '<div id="tm-scenes" style="position:absolute;inset:0;transform:scale(1.1);transform-origin:center center;"></div>' +
+        '<div id="tm-scenes" style="position:absolute;inset:0;transform:scale(1.0);transform-origin:center center;"></div>' +
       '</div>' +
     '</div>';
   const fitEl = document.getElementById("tm-fit"), stage = document.getElementById("tm-stage");
@@ -437,6 +437,30 @@ const TEMPLATE_ENGINE = `
       sp.className = "bp-w"; box.appendChild(sp);
     });
     return box;
+  }
+
+  // زخرفة خلفية متحركة تملأ الفراغ فوق/تحت النص (حلقة باهتة + كتلة + خطوط) —
+  // تعطي إحساس التصميم والحركة بدون منافسة النص. تُنشّط على tl (seek-safe).
+  function addDeco(root, tl, dur, variant) {
+    const ring = el("div", "position:absolute;top:26px;right:64px;width:190px;height:190px;border-radius:50%;border:3px solid " + c.accent + "26;");
+    const blob = el("div", "position:absolute;bottom:44px;left:70px;width:120px;height:120px;border-radius:32px;background:" + c.accent2 + "12;");
+    const dotsWrap = el("div", "position:absolute;" + (variant % 2 ? "top:70px;left:90px;" : "bottom:80px;right:110px;") + "display:flex;gap:14px;");
+    for (let i = 0; i < 3; i++) dotsWrap.appendChild(el("div", "width:16px;height:16px;border-radius:50%;background:" + (i === 1 ? c.accent : c.accent + "55") + ";"));
+    root.appendChild(ring); root.appendChild(blob); root.appendChild(dotsWrap);
+    tl.fromTo(ring, { opacity: 0, scale: 0.6 }, { opacity: 1, scale: 1, duration: 0.6, ease: "power2.out" }, 0.08);
+    tl.to(ring, { x: -22, y: 26, duration: Math.max(0.8, dur - 0.2), ease: "power1.out" }, 0.2);
+    tl.fromTo(blob, { opacity: 0, rotation: -18, scale: 0.7 }, { opacity: 1, rotation: 0, scale: 1, duration: 0.6, ease: "power3.out" }, 0.16);
+    tl.to(blob, { rotation: 14, y: -14, duration: Math.max(0.8, dur - 0.2), ease: "power1.out" }, 0.24);
+    const dEls = dotsWrap.children; const cyc = 0.6, reps = Math.max(0, Math.ceil((dur - 0.3) / cyc) - 1);
+    for (let i = 0; i < 3; i++) tl.fromTo(dEls[i], { opacity: 0.3, y: 0 }, { opacity: 1, y: -8, duration: cyc / 2, ease: "power1.out", yoyo: true, repeat: reps }, 0.3 + i * 0.08);
+  }
+  // دخول نص متنوّع (٤ أنماط، كلها .out) — يعطي «حركات مختلفة» للنص حسب المشهد.
+  function varyWords(tl, els, variant, at) {
+    at = at == null ? 0.1 : at;
+    if (variant === 0) tl.fromTo(els, { opacity: 0, y: 38, filter: "blur(5px)" }, { opacity: 1, y: 0, filter: "blur(0px)", duration: 0.5, ease: "power3.out", stagger: 0.07 }, at);
+    else if (variant === 1) tl.fromTo(els, { opacity: 0, x: 66 }, { opacity: 1, x: 0, duration: 0.52, ease: "expo.out", stagger: 0.06 }, at);
+    else if (variant === 2) tl.fromTo(els, { opacity: 0, scale: 0.35, y: 14 }, { opacity: 1, scale: 1, y: 0, duration: 0.5, ease: "power4.out", stagger: 0.07 }, at);
+    else tl.fromTo(els, { opacity: 0, y: -30 }, { opacity: 1, y: 0, duration: 0.5, ease: "power3.out", stagger: 0.06 }, at);
   }
 
   // ═══ القوالب ═══ كل قالب: build(ctx) → يبني DOM + tweens على ctx.tl.
@@ -769,65 +793,124 @@ const TEMPLATE_ENGINE = `
   // ─── قوالب معبّرة تعتمد التصميم اليدوي والحركة (أيقونة قليلة/معدومة) ───
   // (طلب المالك: قلّل الأيقونات، واعتمد قدر الإمكان على التصميم والموشن المعبّر.)
 
-  // جملة حركية: الكلمات تدخل متتابعة، الكلمة المفتاحية تكبر بلون الأكسنت + خط
-  // أكسنت يمسح تحتها ونقطتان تنجرفان. الجملة نفسها هي البطل (بلا أيقونة).
+  // بناء صندوق كلمات الجملة (كلمة مفتاحية أكبر بلون الأكسنت). class للتحريك.
+  function wordsBox(s, base, hlBase, cls, maxW) {
+    const box = el("div", "display:flex;flex-wrap:wrap;gap:6px 18px;justify-content:center;align-items:baseline;text-align:center;line-height:1.24;max-width:" + (maxW || (W - 260)) + "px;");
+    const h = (s.focal || "").trim();
+    (s.phrase || s.focal || "").split(/\s+/).filter(Boolean).slice(0, 8).forEach(function (w) {
+      const isHl = h && w.replace(/[.،,]/g, "") === h;
+      const sp = el("div", "font-weight:800;font-size:" + (isHl ? hlBase : base) + "px;color:" + (isHl ? c.accent : c.text) + ";", w);
+      sp.className = cls; box.appendChild(sp);
+    });
+    return box;
+  }
+
+  // جملة حركية: كِكر علوي + جملة بدخول متنوّع + خط أكسنت ونقاط سفلية + زخرفة تملأ.
   T.kineticPhrase = function (x) {
     const { root, tl, dur, s } = x;
-    const col = el("div", "position:absolute;inset:56px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:30px;");
+    addDeco(root, tl, dur, s.i);
+    const col = el("div", "position:absolute;inset:44px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:26px;");
     root.appendChild(col);
-    const box = el("div", "display:flex;flex-wrap:wrap;gap:6px 16px;justify-content:center;align-items:baseline;text-align:center;line-height:1.28;max-width:" + (W - 240) + "px;");
-    const h = (s.focal || "").trim();
-    (s.phrase || s.focal || "").split(/\s+/).filter(Boolean).slice(0, 8).forEach(function (w) {
-      const isHl = h && w.replace(/[.،,]/g, "") === h;
-      const sp = el("div", "font-weight:800;font-size:" + (isHl ? 66 : 48) + "px;color:" + (isHl ? c.accent : c.text) + ";", w);
-      sp.className = "kp-w"; box.appendChild(sp);
-    });
-    col.appendChild(box);
-    const bar = el("div", "height:9px;border-radius:5px;background:" + c.accent + ";width:0;"); col.appendChild(bar);
-    const dot = el("div", "position:absolute;top:120px;right:130px;width:18px;height:18px;border-radius:50%;background:" + c.accent2 + ";opacity:0.85;");
-    root.appendChild(dot);
-    tl.fromTo(root.querySelectorAll(".kp-w"), { opacity: 0, y: 34, filter: "blur(4px)" }, { opacity: 1, y: 0, filter: "blur(0px)", duration: 0.5, ease: "power3.out", stagger: 0.07 }, 0.08);
-    tl.fromTo(bar, { width: 0 }, { width: 300, duration: 0.6, ease: "power3.out" }, 0.45);
-    tl.fromTo(dot, { opacity: 0, scale: 0 }, { opacity: 0.85, scale: 1, duration: 0.4, ease: "power2.out" }, 0.3);
-    tl.to(dot, { x: -80, y: 30, duration: Math.max(0.6, dur - 0.4), ease: "power2.out" }, 0.4);
+    // كِكر: خط أكسنت قصير + نقطة (يملأ أعلى الجملة).
+    const kick = el("div", "display:flex;align-items:center;gap:12px;");
+    kick.appendChild(el("div", "width:46px;height:5px;border-radius:3px;background:" + c.accent + ";"));
+    kick.appendChild(el("div", "width:12px;height:12px;border-radius:50%;background:" + c.accent2 + ";"));
+    col.appendChild(kick);
+    const box = wordsBox(s, 50, 66, "kp-w", 640); col.appendChild(box);
+    const under = el("div", "display:flex;align-items:center;gap:14px;");
+    const bar = el("div", "height:9px;border-radius:5px;background:" + c.accent + ";width:0;");
+    under.appendChild(bar); col.appendChild(under);
+    varyWords(tl, root.querySelectorAll(".kp-w"), s.i % 4, 0.14);
+    tl.fromTo(kick, { opacity: 0, scaleX: 0.3 }, { opacity: 1, scaleX: 1, duration: 0.45, ease: "power3.out", transformOrigin: "center" }, 0.08);
+    tl.fromTo(bar, { width: 0 }, { width: 300, duration: 0.6, ease: "expo.out" }, 0.5);
   };
 
-  // مسح تظليل: الجملة، وقلم تحديد (مستطيل أكسنت شفّاف) يمسح خلف الكلمة المفتاحية.
+  // مسح تظليل: كِكر + جملة، وقلم تحديد يمسح خلف الكلمة المفتاحية + زخرفة.
   T.markerSweep = function (x) {
     const { root, tl, dur, s } = x;
-    const col = el("div", "position:absolute;inset:56px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:24px;");
+    addDeco(root, tl, dur, s.i + 1);
+    const col = el("div", "position:absolute;inset:44px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px;");
     root.appendChild(col);
-    const box = el("div", "display:flex;flex-wrap:wrap;gap:4px 14px;justify-content:center;align-items:center;text-align:center;line-height:1.35;max-width:" + (W - 240) + "px;");
+    const box = el("div", "display:flex;flex-wrap:wrap;gap:8px 16px;justify-content:center;align-items:center;text-align:center;line-height:1.32;max-width:660px;");
     const h = (s.focal || "").trim();
     (s.phrase || s.focal || "").split(/\s+/).filter(Boolean).slice(0, 8).forEach(function (w) {
       const isHl = h && w.replace(/[.،,]/g, "") === h;
-      const wrap = el("div", "position:relative;padding:2px 8px;");
-      if (isHl) { const hlbg = el("div", "position:absolute;left:0;right:0;top:14%;bottom:14%;border-radius:10px;background:" + c.accent + "33;transform:scaleX(0);transform-origin:right;"); hlbg.className = "ms-hl"; wrap.appendChild(hlbg); }
-      const sp = el("div", "position:relative;font-weight:800;font-size:" + (isHl ? 62 : 48) + "px;color:" + (isHl ? c.accent : c.text) + ";", w);
+      const wrap = el("div", "position:relative;padding:2px 10px;");
+      if (isHl) { const hlbg = el("div", "position:absolute;left:0;right:0;top:12%;bottom:12%;border-radius:12px;background:" + c.accent + "33;transform:scaleX(0);transform-origin:right;"); hlbg.className = "ms-hl"; wrap.appendChild(hlbg); }
+      const sp = el("div", "position:relative;font-weight:800;font-size:" + (isHl ? 58 : 46) + "px;color:" + (isHl ? c.accent : c.text) + ";", w);
       wrap.appendChild(sp); wrap.className = "ms-w"; box.appendChild(wrap);
     });
     col.appendChild(box);
-    tl.fromTo(root.querySelectorAll(".ms-w"), { opacity: 0, y: 20 }, { opacity: 1, y: 0, duration: 0.42, ease: "power3.out", stagger: 0.05 }, 0.08);
+    varyWords(tl, root.querySelectorAll(".ms-w"), (s.i + 2) % 4, 0.1);
     const hl = root.querySelector(".ms-hl");
-    if (hl) tl.fromTo(hl, { scaleX: 0 }, { scaleX: 1, duration: 0.5, ease: "power2.out" }, 0.5);
+    if (hl) tl.fromTo(hl, { scaleX: 0 }, { scaleX: 1, duration: 0.55, ease: "power2.out" }, 0.55);
   };
 
-  // كشف تصاعدي: أعمدة/كتل ترتفع بالتتابع (تصميم شكلي، بلا أيقونة) + الجملة.
+  // كشف تصاعدي: أعمدة ترتفع + جملة بدخول متنوّع + زخرفة.
   T.growthReveal = function (x) {
     const { root, tl, dur, s } = x;
-    const col = el("div", "position:absolute;inset:56px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:34px;");
+    addDeco(root, tl, dur, s.i + 2);
+    const col = el("div", "position:absolute;inset:44px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:34px;");
     root.appendChild(col);
-    const row = el("div", "display:flex;align-items:flex-end;gap:22px;height:300px;");
-    const hs = [0.42, 0.62, 0.82, 1.0]; const bars = [];
+    const row = el("div", "display:flex;align-items:flex-end;gap:24px;height:330px;");
+    const hs = [0.4, 0.6, 0.8, 1.0]; const bars = [];
     hs.forEach(function (h, k) {
-      const bar = el("div", "width:66px;border-radius:12px 12px 5px 5px;background:" + (k === hs.length - 1 ? c.accent : c.accent + "44") + ";height:" + Math.round(h * 300) + "px;transform:scaleY(0);transform-origin:bottom;");
+      const bar = el("div", "width:72px;border-radius:14px 14px 5px 5px;background:" + (k === hs.length - 1 ? c.accent : c.accent + "40") + ";height:" + Math.round(h * 330) + "px;transform:scaleY(0);transform-origin:bottom;");
       bar.className = "gr-b"; bars.push(bar); row.appendChild(bar);
     });
     col.appendChild(row);
-    const ph = bigPhrase(s.phrase, s.focal, 48, c.accent, c.text, W - 180); col.appendChild(ph);
-    tl.fromTo(bars, { scaleY: 0 }, { scaleY: 1, duration: 0.5, ease: "power3.out", stagger: 0.1 }, 0.1);
-    tl.fromTo(root.querySelectorAll(".bp-w"), { opacity: 0, y: 16 }, { opacity: 1, y: 0, duration: 0.42, ease: "power2.out", stagger: 0.04 }, 0.5);
+    const box = wordsBox(s, 48, 62, "gr-w", 660); col.appendChild(box);
+    tl.fromTo(bars, { scaleY: 0 }, { scaleY: 1, duration: 0.52, ease: "power3.out", stagger: 0.1 }, 0.1);
+    varyWords(tl, root.querySelectorAll(".gr-w"), (s.i + 3) % 4, 0.5);
     tl.to(bars[bars.length - 1], { scaleY: 1.06, duration: Math.max(0.5, dur - 0.7), ease: "power1.out" }, 0.7);
+  };
+
+  // عبارة كبيرة: كلمة ضخمة باهتة بالخلفية + الجملة بالمقدمة + كِكر ونقاط + زخرفة.
+  T.bigStatement = function (x) {
+    const { root, tl, dur, s } = x;
+    addDeco(root, tl, dur, s.i + 3);
+    // كلمة باهتة عملاقة بالخلف (تملأ الفراغ عمودياً).
+    const ghost = el("div", "position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);font-weight:800;font-size:280px;color:" + c.text + "07;white-space:nowrap;pointer-events:none;", s.focal || "");
+    root.appendChild(ghost);
+    const col = el("div", "position:absolute;inset:44px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:24px;");
+    root.appendChild(col);
+    const kick = el("div", "font-weight:700;font-size:26px;color:" + c.accent + ";letter-spacing:2px;", "•  •  •");
+    col.appendChild(kick);
+    const box = wordsBox(s, 54, 74, "bs-w", 640); col.appendChild(box);
+    const bar = el("div", "height:10px;border-radius:5px;background:linear-gradient(90deg," + c.accent + "," + c.accent2 + ");width:0;"); col.appendChild(bar);
+    tl.fromTo(ghost, { opacity: 0, scale: 1.15 }, { opacity: 1, scale: 1, duration: 0.7, ease: "power2.out" }, 0.05);
+    tl.to(ghost, { y: -18, duration: Math.max(0.8, dur - 0.2), ease: "power1.out" }, 0.2);
+    tl.fromTo(kick, { opacity: 0, y: -16 }, { opacity: 1, y: 0, duration: 0.4, ease: "power2.out" }, 0.12);
+    varyWords(tl, root.querySelectorAll(".bs-w"), (s.i + 1) % 4, 0.2);
+    tl.fromTo(bar, { width: 0 }, { width: 340, duration: 0.6, ease: "expo.out" }, 0.55);
+  };
+
+  // أسطر متراصّة: الجملة تُقسّم أسطراً، كل سطر يدخل من اتجاه مختلف + شريط جانبي + زخرفة.
+  T.stackLines = function (x) {
+    const { root, tl, dur, s } = x;
+    addDeco(root, tl, dur, s.i + 4);
+    const words = (s.phrase || s.focal || "").split(/\s+/).filter(Boolean).slice(0, 8);
+    const per = Math.ceil(words.length / Math.min(3, Math.max(2, Math.ceil(words.length / 3))));
+    const lines = [];
+    for (let i = 0; i < words.length; i += per) lines.push(words.slice(i, i + per).join(" "));
+    const h = (s.focal || "").trim();
+    const row = el("div", "position:absolute;inset:44px;display:flex;align-items:center;justify-content:center;gap:34px;");
+    root.appendChild(row);
+    const sideBar = el("div", "width:10px;border-radius:6px;background:" + c.accent + ";height:0;flex:none;align-self:center;"); row.appendChild(sideBar);
+    const stack = el("div", "display:flex;flex-direction:column;gap:14px;align-items:flex-start;");
+    lines.forEach(function (ln, li) {
+      const isHl = h && ln.indexOf(h) !== -1;
+      const el2 = el("div", "font-weight:800;font-size:" + (li === 0 ? 60 : 52) + "px;color:" + (isHl ? c.accent : c.text) + ";white-space:nowrap;line-height:1.12;", ln);
+      el2.className = "sl-l"; stack.appendChild(el2);
+    });
+    row.appendChild(stack);
+    const lineEls = root.querySelectorAll(".sl-l");
+    const maxH = 90 + lines.length * 80;
+    tl.fromTo(sideBar, { height: 0 }, { height: Math.min(maxH, 300), duration: 0.55, ease: "power3.out" }, 0.15);
+    lineEls.forEach(function (le, li) {
+      const dir = li % 2 === 0 ? 60 : -60;
+      tl.fromTo(le, { opacity: 0, x: dir }, { opacity: 1, x: 0, duration: 0.5, ease: "expo.out" }, 0.12 + li * 0.14);
+    });
   };
 
   // ── بناء المشاهد على التايم لاين ──
