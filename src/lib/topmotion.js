@@ -22,12 +22,14 @@
 import { readFile, writeFile, mkdir } from "fs/promises";
 import { existsSync } from "fs";
 import { join } from "path";
+import { claudeChat } from "@/lib/claude";
 
 export const TOPMOTION_FILE = "hyperframes/topmotion.html";
 const MAX_SCENES = 90;
-const BEAT_TARGET_SEC = 1.8;
-const BEAT_MAX_SEC = 2.0;
-const BEAT_MIN_SEC = 1.2;
+// مدة المشهد الواحد — طلب المالك: الحد الأدنى ثانية ونص (لا يتغيّر الموشن بسرعة).
+const BEAT_TARGET_SEC = 2.0;
+const BEAT_MAX_SEC = 2.6;
+const BEAT_MIN_SEC = 1.5;
 
 // بالتات فاتحة — خلفية بيضاء + نص داكن + أكسنت واحد رئيسي.
 const PALETTES = [
@@ -335,18 +337,146 @@ async function fetchIconSvg(name) {
 // SVG احتياطي بسيط (نجمة) لو فشل الجلب — يبقى المشهد ببصريّة.
 const FALLBACK_SVG = '<svg viewBox="0 0 24 24" style="width:100%;height:100%;display:block"><path fill="currentColor" d="m12 2l2.4 7.4H22l-6 4.6l2.3 7.4l-6.3-4.6L5.7 21L8 14L2 9.4h7.6z"/></svg>';
 
-async function collectIcons(scenes) {
-  const names = new Set();
-  for (const s of scenes) { if (s.icon) names.add(s.icon); if (s.icon2) names.add(s.icon2); }
+// أسماء أيقونات Iconify مذكورة داخل كود AI (prefix:name) — نجلبها لاحقاً.
+function extractIconNames(code) {
+  const out = new Set();
+  const re = /["']([a-z0-9]+(?:-[a-z0-9]+)*:[a-z0-9]+(?:-[a-z0-9]+)*)["']/gi;
+  let m;
+  while ((m = re.exec(code || ""))) {
+    const n = m[1];
+    // استبعد نِسَب CSS أو قيم مثل url: ونحوها — نقبل بادئات Iconify الشائعة.
+    if (/^(mdi|tabler|solar|ph|lucide|logos|carbon|ri|bi|fluent|fluent-emoji|fluent-emoji-flat|material-symbols|hugeicons|streamline|ic|majesticons|iconoir|gg|akar-icons|mingcute|line-md|simple-icons|fa6-solid|fa-solid|heroicons|octicon):/i.test(n)) out.add(n);
+  }
+  return out;
+}
+
+async function fetchIconsMap(names) {
   const map = {};
   await Promise.all([...names].map(async (n) => { map[n] = (await fetchIconSvg(n)) || FALLBACK_SVG; }));
   return map;
 }
 
+// ─────────── توليد المشاهد بالذكاء (تصميم حر لكل جملة) ───────────
+// طلب المالك: لا قوالب ثابتة تتكرر — الذكاء يصمّم كل مشهد بحرية حسب معناه.
+// نزوّده بعُدّة أدوات جاهزة (ctx) + قواعد صارمة + ملخّص المشاهد السابقة (منع
+// التكرار). كل مشهد <script> مستقل + fallback حتمي عند الفشل.
+const SCENES_PER_CALL = 4;
+
+function buildAIPrompt({ scenes, palette, W, H, prev }) {
+  const list = scenes.map((s) => `- مشهد ${s.i} (مدة ${(s.end - s.start).toFixed(2)}ث): الجملة كاملة «${s.text}» · العبارة المعروضة «${s.phrase}» · الكلمة المفتاحية «${s.focal}»`).join("\n");
+  const prevBlock = prev.length ? `\nمشاهد صُمّمت قبله (لا تكرّر نفس التخطيط/الأيقونة/الفكرة — اختلف عنها بوضوح):\n${prev.slice(-6).map((p) => `  • مشهد ${p.i}: ${p.summary}`).join("\n")}\n` : "";
+  return `أنت مصمم موشن جرافيك محترف. صمّم مشاهد لطبقة موشن **علوية فوق متحدّث** (سبلت). المسرح ${W}×${H} بكسل، اتجاه RTL، خلفية بيضاء يرسمها النظام.
+
+الهدف الأول (إلزامي): **الموشن يشرح معنى الجملة بصرياً — مفهوم ٨٠٪ بدون صوت.** ابنِ رسماً/شكلاً/تحوّلاً/مقارنة/عملية تُجسّد الفكرة (مو نص فقط). العبارة تظهر كمساند، والبطل بصريّة تمثّل المعنى.
+
+قواعد إلزامية:
+0) **التخطيط والتمركز (الأهم — لا تكسره)**: ضع **كل** عناصرك داخل حاوية واحدة متمركزة تنشئها هكذا:
+   const wrap = el("div", "display:flex;flex-direction:column;align-items:center;justify-content:center;gap:28px;text-align:center;width:100%;height:100%;padding:70px;");
+   root.appendChild(wrap);
+   ثم أضف كل عناصرك داخل wrap (wrap.appendChild). ❌ **ممنوع position:absolute للمحتوى** (الأشكال/النص/الأيقونات) — فقط deco() للخلفية. الصفوف الأفقية اجعلها flex مع flex-wrap لئلا تطفح. كل شيء متمركز أفقياً وعمودياً وداخل هامش ٧٠px.
+1) صمّم **كل مشهد مختلف** — لا تكرّر تخطيطاً أو أيقونة أو فكرة استُعملت قبل (انظر السابقة). كن مبدعاً ومتنوّعاً.
+2) **املأ الإطار**: عناصر كبيرة. العنوان ≈ ${Math.round(H * 0.075)}px، البطل البصري ≈ ${Math.round(H * 0.3)}px. قِس نسبةً لـ H=${H}. لا تتجاوز عرض ${W - 200}px لأي صف (استخدم flex-wrap).
+3) خلفية بيضاء، نص داكن c.text + أكسنت واحد c.accent (وc.accent2 نادراً). لا ألوان خارج البالتة.
+4) **الإيزات .out فقط** (power2.out/power3.out/power4.out/expo.out) — بداية سريعة نهاية بطيئة. ❌ ممنوع in/inOut/back/elastic/bounce/steps.
+5) **حركة مستمرة** طوال المشهد (لا تجميد). أول حركة عند 0.05-0.15.
+6) حتمية: ممنوع Math.random (استخدم rand())، Date، setTimeout، setInterval، requestAnimationFrame، repeat:-1 (التكرار محدود).
+7) العدّادات الرقمية: value(at, d, from, to, ease, fn) فقط.
+8) JS عادي، بلا نص </scr+ipt.
+
+العُدّة المتاحة داخل ctx (استخدمها، لا تعيد تعريفها):
+- root: عنصر المشهد (أضف عناصرك فيه فقط)
+- tl: gsap timeline محلي (الزمن 0=بداية المشهد، dur=نهايته) — ضع الحركات هنا (tl.fromTo/tl.to/tl.set)
+- dur, s (فيه s.text/s.phrase/s.focal), W, H
+- c: { bg, text, sub, accent, accent2, panel }
+- el(tag, css, htmlOptional) → عنصر DOM
+- icon(name, sizePx, color) → عنصر أيقونة؛ name أي اسم Iconify (mdi/tabler/solar/ph/lucide...)، وللتطبيقات/الشركات شعار حقيقي logos:<اسم>-icon
+- drawArc(size, strokeColor, strokeWidth) → { node, path } قوس/حلقة تُرسم؛ prepDraw(path) يرجّع الطول L لاستخدامه: tl.fromTo(path,{strokeDashoffset:L},{strokeDashoffset:0,duration:0.6,ease:"power2.out"},t)
+- fit(text, base, maxChars) → حجم خط يتقلّص للطويل
+- phrase(text, hlWord, base, hlColor, txtColor, maxW) → صندوق جملة (الكلمة المفتاحية بلون hlColor). عناصره class="bp-w" (تقدر تحرّكها بالستاغر)
+- deco(variant) → يضيف زخرفة خلفية متحركة تلقائياً (نقاط/حلقة باهتة) — ناديه مرة لملء الفراغ
+- value(at, d, from, to, ease, fn) → عدّاد seek-safe
+- rand() → عشوائي مبذور [0,1)
+
+المشاهد المطلوبة الآن:
+${list}
+${prevBlock}
+مثال هيكل صحيح (التزم بهذا الشكل — المحتوى داخل wrap متمركز):
+// ===SCENE 0===
+__scenes[0] = function(ctx){ const { root, tl, dur, s, W, H, c, el, icon, drawArc, prepDraw, fit, phrase, deco, value, rand } = ctx;
+  deco(0);
+  const wrap = el("div","display:flex;flex-direction:column;align-items:center;justify-content:center;gap:30px;text-align:center;width:100%;height:100%;padding:70px;"); root.appendChild(wrap);
+  const ic = icon("mdi:content-cut", Math.round(H*0.26), c.accent); wrap.appendChild(ic);
+  const p = phrase(s.phrase, s.focal, Math.round(H*0.055), c.accent, c.text, W-260); wrap.appendChild(p);
+  tl.fromTo(ic,{opacity:0,scale:0.5},{opacity:1,scale:1,duration:0.5,ease:"power4.out"},0.08);
+  tl.fromTo(wrap.querySelectorAll(".bp-w"),{opacity:0,y:20},{opacity:1,y:0,duration:0.4,ease:"power2.out",stagger:0.05},0.25);
+  tl.to(ic,{y:-14,duration:Math.max(0.6,dur-0.3),ease:"power2.out"},0.3);
+};
+
+صيغة المخرج (حرفياً، بلا شرح خارجها) لكل مشهد بالترتيب:
+// ===SCENE <i>===
+__scenes[<i>] = function(ctx){ const { root, tl, dur, s, W, H, c, el, icon, drawArc, prepDraw, fit, phrase, deco, value, rand } = ctx; /* تصميمك الحر — لكن نفس هيكل التمركز */ };`;
+}
+
+function sanitizeAICode(code, i) {
+  if (!code) return null;
+  let body = code.trim().replace(/^```[a-z]*\s*\n?/i, "").replace(/```\s*$/i, "").trim();
+  if (!body.includes(`__scenes[${i}]`)) return null;
+  const FORBIDDEN = [
+    /Math\.random\s*\(/, /Date\.now\s*\(/, /new\s+Date\s*\(/, /setInterval\s*\(/, /setTimeout\s*\(/,
+    /requestAnimationFrame\s*\(/, /repeat\s*:\s*-1/, /<\/scr\s*ipt/i, /<\/script/i, /document\.body/, /document\.write/,
+    /\bfetch\s*\(/, /XMLHttpRequest/, /\bimport\s*\(/, /\bwindow\s*\.\s*location/,
+    /ease\s*:\s*["'][^"']*\.(in|inOut)\b/, /ease\s*:\s*["'](back|elastic|bounce|steps)/,
+  ];
+  for (const re of FORBIDDEN) if (re.test(body)) return null;
+  try { new Function("__scenes", body); } catch { return null; }
+  return body;
+}
+
+// وصف موجز لمشهد (لتغذية منع التكرار في الدفعات التالية).
+function summarizeCode(body) {
+  const icons = [...extractIconNames(body)].slice(0, 3);
+  const bits = [];
+  if (icons.length) bits.push("أيقونات: " + icons.join(","));
+  if (/drawArc|strokeDashoffset/.test(body)) bits.push("قوس/رسم");
+  if (/value\s*\(/.test(body)) bits.push("عدّاد");
+  if (/scaleY|height:/.test(body) && /bar|عمود/i.test(body)) bits.push("أعمدة");
+  if (/rotation|orbit|rotate/i.test(body)) bits.push("دوران");
+  return bits.join(" · ") || "تصميم نصّي";
+}
+
+async function generateSceneCodesAI(scenes, palette, W, H) {
+  const codes = new Map();
+  const prev = [];
+  for (let at = 0; at < scenes.length; at += SCENES_PER_CALL) {
+    const chunk = scenes.slice(at, at + SCENES_PER_CALL);
+    let aiText = "";
+    try {
+      aiText = await claudeChat(buildAIPrompt({ scenes: chunk, palette, W, H, prev }), {
+        max_tokens: 8000, temperature: 0.9, model: process.env.MOTION_DESIGN_MODEL || undefined,
+      });
+    } catch (e) { console.error(`[topmotion:ai] chunk @${at} failed:`, e?.message); aiText = ""; }
+    const parts = aiText.split(/\/\/\s*===SCENE\s+(\d+)\s*===/);
+    for (let p = 1; p + 1 < parts.length; p += 2) {
+      const idx = parseInt(parts[p], 10);
+      const clean = sanitizeAICode(parts[p + 1], idx);
+      if (clean != null) { codes.set(idx, clean); prev.push({ i: idx, summary: summarizeCode(clean) }); }
+    }
+    for (const s of chunk) if (!codes.has(s.i)) prev.push({ i: s.i, summary: "(fallback)" });
+  }
+  return codes;
+}
+
 const jsonForScript = (obj) => JSON.stringify(obj).replace(/</g, "\\u003c");
 
-// الأسمبلر: يبني topmotion.html الكامل — القوالب البصرية الحتمية داخله.
-export function assembleTopMotionHtml({ scenes, iconSvgs, palette, W, H, totalSec }) {
+// الأسمبلر: يبني topmotion.html — تصاميم AI الحرة (لكل مشهد <script> مستقل) +
+// محرّك القوالب الاحتياطي والعُدّة.
+export function assembleTopMotionHtml({ scenes, codes, iconSvgs, palette, W, H, totalSec }) {
+  const sceneScripts = scenes.map((s) => {
+    const code = codes && codes.get ? codes.get(s.i) : (codes && codes[s.i]);
+    return code
+      ? `<script>/* SCENE ${s.i} (ai) */\ntry { ${code} } catch (e) { console.warn("scene ${s.i} def error", e); }\n</script>`
+      : "";
+  }).filter(Boolean).join("\n");
   return `<!doctype html>
 <html lang="ar" dir="rtl">
 <head>
@@ -363,7 +493,9 @@ export function assembleTopMotionHtml({ scenes, iconSvgs, palette, W, H, totalSe
 <script>
   window.HF_TM = ${jsonForScript({ W, H, duration: totalSec, palette, scenes })};
   window.HF_ICONS = ${jsonForScript(iconSvgs)};
+  window.__scenes = {};
 </script>
+${sceneScripts}
 <script>
 ${TEMPLATE_ENGINE}
 </script>
@@ -922,16 +1054,33 @@ const TEMPLATE_ENGINE = `
 
   const FADE_IN = 0.28, FADE_OUT = 0.16;
   TM.scenes.forEach(function (s, k) {
-    const cont = el("div", "position:absolute;inset:0;visibility:hidden;opacity:0;");
+    // حاوية المشهد تمركز محتوى AI الانسيابي تلقائياً (حارس تخطيط) — العناصر
+    // المطلقة (القوالب/deco) تتجاهل الـflex وتبقى تعمل كما هي.
+    const cont = el("div", "position:absolute;inset:0;visibility:hidden;opacity:0;display:flex;align-items:center;justify-content:center;");
     scenesRoot.appendChild(cont);
     const child = gsap.timeline();
     const dur = s.end - s.start;
     const val = function (at, d, from, to, ease, fn) { updaters.push({ at: s.start + (at || 0), d: Math.max(0.01, d || 1), from: from, to: to, ease: gsap.parseEase(ease || "power2.out"), fn: fn }); };
-    const ctx = { root: cont, tl: child, dur: dur, s: s, val: val };
+    // عُدّة الأدوات لمشاهد AI الحرة (نفس مساعدي المحرّك) + عشوائي مبذور.
+    var rseed = (0x9E37 + s.i * 7919) >>> 0;
+    const rand = function () { rseed = (Math.imul(rseed, 1664525) + 1013904223) >>> 0; return rseed / 4294967296; };
+    const aiCtx = {
+      root: cont, tl: child, dur: dur, s: s, W: W, H: H, c: c, el: el,
+      icon: function (name, size, color) { return iconBox(name, size, color); },
+      drawArc: drawArc, prepDraw: prepDraw, fit: fit, phrase: bigPhrase,
+      deco: function (variant) { return addDeco(cont, child, dur, variant == null ? s.i : variant); },
+      value: val, rand: rand,
+    };
     let ok = false;
-    const fn = T[s.template] || T.heroIcon;
-    try { fn(ctx); ok = true; } catch (e) { console.warn("tpl", s.template, "err", e); cont.innerHTML = ""; child.clear(); }
-    if (!ok) { try { T.heroIcon(ctx); } catch (e2) {} }
+    const aiFn = window.__scenes[s.i];
+    if (typeof aiFn === "function") {
+      try { aiFn(aiCtx); ok = true; } catch (e) { console.warn("ai scene", s.i, e); cont.innerHTML = ""; child.clear(); }
+    }
+    if (!ok) {
+      const x = { root: cont, tl: child, dur: dur, s: s, val: val };
+      const fn = T[s.template] || T.heroIcon;
+      try { fn(x); ok = true; } catch (e) { console.warn("tpl", s.template, "err", e); cont.innerHTML = ""; child.clear(); try { T.heroIcon(x); } catch (e2) {} }
+    }
 
     tl.add(child, s.start);
     tl.set(cont, { visibility: "visible" }, s.start);
@@ -984,16 +1133,24 @@ export async function generateTopMotion(projectDir, projectId) {
 
   const seed = hashSeed(projectId);
   const palette = PALETTES[seed % PALETTES.length];
-  const iconSvgs = await collectIcons(scenes);
 
-  const html = assembleTopMotionHtml({ scenes, iconSvgs, palette, W, H, totalSec });
+  // تصميم حر بالذكاء لكل مشهد (طلب المالك) — والقوالب تبقى fallback فقط.
+  const codes = await generateSceneCodesAI(scenes, palette, W, H);
+
+  // اجمع أسماء الأيقونات: ما ذكره AI في كوده + أيقونات fallback للمشاهد بلا كود.
+  const iconNames = new Set();
+  for (const s of scenes) { if (s.icon) iconNames.add(s.icon); if (s.icon2) iconNames.add(s.icon2); }
+  for (const body of codes.values()) for (const n of extractIconNames(body)) iconNames.add(n);
+  const iconSvgs = await fetchIconsMap(iconNames);
+
+  const html = assembleTopMotionHtml({ scenes, codes, iconSvgs, palette, W, H, totalSec });
   const outDir = join(projectDir, "hyperframes");
   if (!existsSync(outDir)) await mkdir(outDir, { recursive: true });
   await writeFile(join(projectDir, TOPMOTION_FILE), html, "utf-8");
 
   const descriptor = {
     htmlPath: TOPMOTION_FILE, generatedAt: Date.now(),
-    scenes: scenes.length, aiScenes: 0, durationSec: totalSec, W, H,
+    scenes: scenes.length, aiScenes: codes.size, durationSec: totalSec, W, H,
     paletteIndex: seed % PALETTES.length,
     templates: scenes.reduce((m, s) => { m[s.template] = (m[s.template] || 0) + 1; return m; }, {}),
   };

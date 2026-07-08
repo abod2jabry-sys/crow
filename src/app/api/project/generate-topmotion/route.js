@@ -5,7 +5,7 @@ import { existsSync } from "fs";
 import { generateTopMotion } from "@/lib/topmotion";
 
 export const dynamic = "force-dynamic";
-export const maxDuration = 300;
+export const maxDuration = 800; // توليد الذكاء لكل مشهد أبطأ من الحتمي
 
 // توليد/إعادة توليد الموشن العلوي المتواصل (نمط «سبلت موشن»).
 // يُستدعى تلقائياً من المعاينة لو الملف مفقود، أو يدوياً لإعادة التصميم.
