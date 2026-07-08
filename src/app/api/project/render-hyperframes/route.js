@@ -15,7 +15,7 @@ import { mkdir, readFile, writeFile, unlink, stat } from "fs/promises";
 import { join } from "path";
 import { exec } from "child_process";
 import { computeOverlayPlan, computeSplitRuns } from "@/lib/overlay-timing";
-import { buildLayerParts, buildSubCompositionHtml, computeTransitionPlan } from "@/lib/broll-layer";
+import { buildLayerParts, buildSubCompositionHtml, computeTransitionPlan, SPLIT_TOP_PCT } from "@/lib/broll-layer";
 import { buildCaptionParts, buildCaptionSubCompositionHtml, computeHookHits, hookWordCount } from "@/lib/caption-layer";
 import { HANDOFF_TIMING, HANDOFF_ZOOM_IN_LEAD, HANDOFF_SLIDE_PCT, HANDOFF_SCALE } from "@/lib/motion-handoff";
 import { FONTS, getFontFamily, DEFAULT_FONT_ID, GOOGLE_FONTS_URL } from "@/lib/fonts";
@@ -199,7 +199,7 @@ function buildMasterHtml({ projectId, totalSec, videoInfo, motionsPlan, brollsPl
   // الملف الذي تعرضه المعاينة (LiveTopMotionOverlay)، ويُقاد بنفس جسر
   // __HF_MOTION_API عبر driveMotionIframes (يُضاف لقائمة الدرايفرز أدناه).
   const topMotionBlock = topMotion?.htmlPath
-    ? `<div id="topmotion" class="clip" data-start="0" data-duration="${totalSec.toFixed(3)}" data-track-index="2" style="position:absolute;top:0;left:0;right:0;height:50%;overflow:hidden;z-index:20;">
+    ? `<div id="topmotion" class="clip" data-start="0" data-duration="${totalSec.toFixed(3)}" data-track-index="2" style="position:absolute;top:0;left:0;right:0;height:${SPLIT_TOP_PCT}%;overflow:hidden;z-index:20;">
   <iframe id="topmotion-iframe" src="${baseUrl}/api/video?id=${projectId}&type=file&filename=${encodeURIComponent(topMotion.htmlPath)}" style="position:absolute;inset:0;width:100%;height:100%;border:none;background:transparent;" sandbox="allow-scripts allow-same-origin"></iframe>
 </div>`
     : "";

@@ -8,6 +8,7 @@
 // نولّده تلقائياً مرة واحدة ونعرض placeholder حتى يجهز.
 
 import { useEffect, useRef } from "react";
+import { SPLIT_TOP_PCT } from "@/lib/broll-layer";
 
 export default function LiveTopMotionOverlay({ project, projectId, currentTime }) {
   const iframeRef = useRef(null);
@@ -70,7 +71,7 @@ export default function LiveTopMotionOverlay({ project, projectId, currentTime }
       }}
     >
       <div style={{ position: "relative", height: "100%", aspectRatio: `${compW} / ${compH}`, maxWidth: "100%" }}>
-        <div style={{ position: "absolute", top: 0, left: 0, right: 0, height: "50%", overflow: "hidden" }}>
+        <div style={{ position: "absolute", top: 0, left: 0, right: 0, height: `${SPLIT_TOP_PCT}%`, overflow: "hidden" }}>
           {ready ? (
             <iframe
               ref={iframeRef}
