@@ -3,11 +3,12 @@
 // بنفس buildLayerParts الذي يستخدمه الرندر — فالمعاينة تعرض حرفياً ما
 // سيرندره master، ولا توجد نسخة قديمة محفوظة تختلف عن الواقع.
 
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { readFile } from "fs/promises";
 import { existsSync } from "fs";
 import { join } from "path";
 import { computeOverlayPlan } from "@/lib/overlay-timing";
-import { buildLayerParts, buildPreviewHtml } from "@/lib/broll-layer";
+import { buildLayerParts, buildTransitionParts, buildPreviewHtml } from "@/lib/broll-layer";
 
 export const dynamic = "force-dynamic";
 
@@ -16,7 +17,7 @@ export async function GET(request) {
   const projectId = searchParams.get("id");
   if (!projectId) return new Response("id مطلوب", { status: 400 });
 
-  const projectDir = join(process.cwd(), "projects", projectId);
+  const projectDir = join(PROJECTS_ROOT, projectId);
   if (!existsSync(projectDir)) return new Response("المشروع غير موجود", { status: 404 });
 
   const meta = JSON.parse(await readFile(join(projectDir, "meta.json"), "utf-8"));
@@ -34,7 +35,14 @@ export async function GET(request) {
     .filter((p) => p.m?.filename)
     .map((p) => ({ ...p, m: p.m }));
 
-  const parts = buildLayerParts({ projectId, brolls, totalSec, mediaBase: "" });
+  // ?layer=trans → طبقة الومضات وحدها. لازم تكون مستقلة لأن الدمج (screen)
+  // يُطبَّق على الـiframe نفسه في المحرّر، فيدمج مع الفيديو والبي رول تحته.
+  // لو بقيت داخل طبقة البي رول لظلّ أسودها صلباً (سياق تكديس معزول).
+  // muted:false للمعاينة — ما فيه master يمكسج الصوت هنا، فمشغّل الطبقة هو
+  // الذي يشغّل صوت الومضة. (الرندر يبقى muted ويمكسجه master بنفس المستوى.)
+  const parts = searchParams.get("layer") === "trans"
+    ? buildTransitionParts({ brolls, totalSec, mediaBase: "", muted: false })
+    : buildLayerParts({ projectId, brolls, totalSec, mediaBase: "" });
   const html = buildPreviewHtml({
     parts, totalSec,
     W: videoInfo.width || 1080, H: videoInfo.height || 1920,

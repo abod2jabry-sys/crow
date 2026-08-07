@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth";
-import { subscriptionSummary, spendCredits } from "@/lib/credits";
+import { subscriptionSummary } from "@/lib/credits";
 
 export const dynamic = "force-dynamic";
 
@@ -25,17 +25,7 @@ export async function GET(request) {
   }
 }
 
-// خصم كردت: { amount, action, projectId? } → { ok, balance, error? }
-export async function POST(request) {
-  try {
-    const user = getSessionUser(request);
-    if (!user) return NextResponse.json({ error: "سجّل دخولك أولاً." }, { status: 401 });
-    if (user.role === "admin") return NextResponse.json({ ok: true, balance: 999999 });
-    const body = await request.json();
-    const r = spendCredits(user.id, body.amount, String(body.action || ""), body.projectId || null);
-    return NextResponse.json(r);
-  } catch (err) {
-    console.error("[credits POST]", err);
-    return NextResponse.json({ error: "صار خطأ غير متوقع — حاول مرة ثانية." }, { status: 500 });
-  }
-}
+// ⚠️ الخصم بطلب من العميل أُلغي عمداً.
+// كان العميل يخصم ثم يستدعي المسار المكلف — فمن يستدعي المسار مباشرة ينفّذ
+// العملية مجاناً، ومن يشاء يضخّم credit_ledger بطلبات خصم وهمية. الخصم الآن
+// يحدث **داخل المسار الذي يصرف التكلفة** عبر chargeOrDeny (charge-server.js).

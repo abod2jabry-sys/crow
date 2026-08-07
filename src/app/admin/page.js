@@ -2,8 +2,19 @@
 // لوحة الإدارة — للأدمن فقط (الـ API يتحقق من الدور).
 // المستخدمون + الاشتراكات + تعديل رصيد + تفعيل باقات + حظر + سجل العمليات.
 import { useCallback, useEffect, useState } from "react";
+import EmailTemplatesPanel from "./EmailTemplatesPanel";
 
 const PLAN_LABEL = { trial: "تجريبية", basic: "الأساسية", pro: "الاحترافية", none: "بلا باقة" };
+
+// أسماء ودّية لأنواع العمليات في التفصيل.
+const ACTION_LABEL = {
+  chat: "أمر شات", "vision-frames": "فحص بصري", "broll-replace": "استبدال بيرول",
+  "broll-ai": "بيرول AI", headline: "هدلاين", "motion-regen": "موشن AI",
+  "icons-propose": "أيقونات", "audio-enhance": "تحسين صوت", recut: "إعادة قص",
+  userBroll: "لقطة مستخدم", podcast: "تحليل بودكاست", podcastShort: "شورت بودكاست",
+  lipsync: "لبسنق", video: "معالجة فيديو",
+};
+const usd = (n) => `$${(Number(n) || 0).toFixed(2)}`;
 
 const S = {
   wrap: { maxWidth: 1150, margin: "0 auto", padding: "24px 16px 80px" },
@@ -86,7 +97,7 @@ export default function AdminPage() {
   async function showLedger(u) {
     const r = await fetch(`/api/admin/user?userId=${u.id}`);
     const d = await r.json();
-    setLedger({ email: u.email, rows: d.ledger || [] });
+    setLedger({ email: u.email, rows: d.ledger || [], usage: d.usage || null });
   }
 
   if (err) {
@@ -116,8 +127,20 @@ export default function AdminPage() {
         <div style={S.card}><div style={S.cardNum}>{stats.trialUsers}</div><div style={S.cardLbl}>تجريبية نشطة</div></div>
         <div style={S.card}><div style={S.cardNum}>{stats.videos30d}</div><div style={S.cardLbl}>فيديو آخر ٣٠ يوم</div></div>
         <div style={S.card}><div style={S.cardNum}>{stats.creditsSpent30d}</div><div style={S.cardLbl}>كردت مستهلك ٣٠ يوم</div></div>
+        <div style={S.card}>
+          <div style={{ ...S.cardNum, color: "var(--warning)" }} dir="ltr">≈ {usd(stats.costUsd30d)}</div>
+          <div style={S.cardLbl}>تكلفة تقديرية ٣٠ يوم (COGS)</div>
+        </div>
+        <div style={S.card}>
+          <div style={S.cardNum} dir="ltr">{usd(stats.revenueUsd30d)}</div>
+          <div style={S.cardLbl}>قيمة الكردت المستهلك</div>
+        </div>
         <div style={S.card}><div style={S.cardNum}>{stats.banned}</div><div style={S.cardLbl}>محظور</div></div>
       </div>
+
+      <p style={{ fontSize: 11, color: "var(--text-tertiary)", margin: "-14px 0 22px", lineHeight: 1.7 }}>
+        💡 «التكلفة التقديرية» هي حساب COGS تقريبي (النظام ما يسجّل توكنات API فعلية) — يشمل تكلفة معالجة كل فيديو (~{usd(stats.videoProcessUsd)}) + تكلفة كل عملية كردت حسب <span dir="ltr">تسعير-التكاليف.md</span>. للفواتير الدقيقة راجع <span dir="ltr">console.anthropic.com</span>.
+      </p>
 
       <input
         value={q}
@@ -140,6 +163,8 @@ export default function AdminPage() {
               <th style={S.th}>الباقة</th>
               <th style={S.th}>الفيديوهات</th>
               <th style={S.th}>الكردت</th>
+              <th style={S.th}>استهلاك ٣٠ يوم</th>
+              <th style={S.th}>تكلفة ٣٠ يوم</th>
               <th style={S.th}>مشاريع</th>
               <th style={S.th}>أجهزة</th>
               <th style={S.th}>تنتهي</th>
@@ -201,6 +226,23 @@ export default function AdminPage() {
                     </span>
                   )}
                 </td>
+                <td style={S.td}>
+                  {u.role === "admin" ? "—" : (
+                    <span>
+                      <b style={{ color: "var(--text-primary)" }}>{u.usage30d?.creditsSpent ?? 0}</b> كردت
+                      {(u.usage30d?.videoCount ?? 0) > 0 && (
+                        <span style={{ color: "var(--text-tertiary)" }}> · {u.usage30d.videoCount} فيديو</span>
+                      )}
+                    </span>
+                  )}
+                </td>
+                <td style={S.td} dir="ltr">
+                  {u.role === "admin" ? "—" : (
+                    <span title="تكلفتنا الفعلية التقديرية (COGS) آخر ٣٠ يوم" style={{ color: "var(--warning)", fontWeight: 700 }}>
+                      ≈ {usd(u.usage30d?.estCostUsd)}
+                    </span>
+                  )}
+                </td>
                 <td style={S.td}>{u.projectCount ?? 0}</td>
                 <td style={S.td}>{u.sessionCount ?? 0}</td>
                 <td style={S.td}>{u.role === "admin" ? "—" : fmtDate(u.period_end)}</td>
@@ -219,6 +261,9 @@ export default function AdminPage() {
           </tbody>
         </table>
       </div>
+
+      {/* رسائل الإيميل التلقائية — تحريرها من هنا (src/lib/email.js يركّب الهيكل) */}
+      <EmailTemplatesPanel />
 
       <h2 style={{ fontSize: 18, fontWeight: 800, margin: "34px 0 12px" }}>
         تذاكر الدعم {tickets.filter((t) => t.status === "open").length > 0 && (
@@ -316,6 +361,45 @@ export default function AdminPage() {
             style={{ width: "100%", maxWidth: 560, maxHeight: "70vh", overflowY: "auto", borderRadius: 14, padding: 20 }}
           >
             <h3 style={{ marginBottom: 12 }}>سجل العمليات — <span dir="ltr" style={{ fontSize: 13, color: "var(--text-tertiary)" }}>{ledger.email}</span></h3>
+
+            {ledger.usage && (
+              <div style={{ marginBottom: 16 }}>
+                <div style={{ display: "flex", gap: 18, flexWrap: "wrap", padding: "12px 14px", borderRadius: 12, background: "var(--bg-tertiary)", border: "1px solid var(--border)", marginBottom: 12 }}>
+                  <div><div style={{ fontSize: 18, fontWeight: 800, color: "var(--text-primary)" }}>{ledger.usage.creditsSpent}</div><div style={S.cardLbl}>كردت مستهلك (كلي)</div></div>
+                  <div><div style={{ fontSize: 18, fontWeight: 800, color: "var(--text-primary)" }} dir="ltr">{usd(ledger.usage.creditValueUsd)}</div><div style={S.cardLbl}>قيمة الكردت</div></div>
+                  <div><div style={{ fontSize: 18, fontWeight: 800, color: "var(--warning)" }} dir="ltr">≈ {usd(ledger.usage.estCostUsd)}</div><div style={S.cardLbl}>تكلفة تقديرية (COGS)</div></div>
+                  {ledger.usage.videoCount > 0 && (
+                    <div><div style={{ fontSize: 18, fontWeight: 800, color: "var(--text-primary)" }}>{ledger.usage.videoCount}</div><div style={S.cardLbl}>فيديو معالَج</div></div>
+                  )}
+                </div>
+                {ledger.usage.byAction.length > 0 && (
+                  <table style={S.table}>
+                    <thead>
+                      <tr>
+                        <th style={{ ...S.th, padding: "6px 8px" }}>العملية</th>
+                        <th style={{ ...S.th, padding: "6px 8px" }}>مرات</th>
+                        <th style={{ ...S.th, padding: "6px 8px" }}>كردت</th>
+                        <th style={{ ...S.th, padding: "6px 8px" }}>تكلفة ≈</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {ledger.usage.byAction.map((a, i) => (
+                        <tr key={i}>
+                          <td style={{ ...S.td, padding: "6px 8px", color: "var(--text-primary)" }}>{ACTION_LABEL[a.action] || a.action}</td>
+                          <td style={{ ...S.td, padding: "6px 8px" }}>{a.count}</td>
+                          <td style={{ ...S.td, padding: "6px 8px" }} dir="ltr">{a.credits || "—"}</td>
+                          <td style={{ ...S.td, padding: "6px 8px", color: "var(--warning)" }} dir="ltr">≈ {usd(a.estCostUsd)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+                <div style={{ fontSize: 11, color: "var(--text-tertiary)", marginTop: 8, lineHeight: 1.6 }}>
+                  التكلفة تقديرية (COGS تقريبي، النظام ما يسجّل توكنات فعلية). آخر ١٠٠ عملية بالسجل تحت:
+                </div>
+              </div>
+            )}
+
             {ledger.rows.length === 0 && <p style={{ color: "var(--text-tertiary)", fontSize: 13 }}>ما فيه عمليات بعد.</p>}
             <table style={S.table}>
               <tbody>

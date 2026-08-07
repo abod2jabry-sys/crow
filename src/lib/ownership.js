@@ -1,6 +1,7 @@
 // ملكية المشاريع — كل مشروع يحمل ownerId في meta.json.
 // السياسة: المالك أو الأدمن فقط. مشروع قديم بلا ownerId = للأدمن فقط.
 // الاستدعاءات الداخلية (بايبلاين) تمرّ بالمفتاح الداخلي.
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { readFile } from "fs/promises";
 import { join } from "path";
 import { getSessionUser } from "./auth";
@@ -31,8 +32,8 @@ export async function canAccess(request, id, kind = "project") {
 
   const base =
     kind === "podcast"
-      ? join(process.cwd(), "projects", "podcasts", String(id))
-      : join(process.cwd(), "projects", String(id));
+      ? join(PROJECTS_ROOT, "podcasts", String(id))
+      : join(PROJECTS_ROOT, String(id));
   const ownerId = await readOwnerId(base);
   if (ownerId && ownerId === user.id) return { ok: true, user };
   // بلا مالك (مشروع قديم) أو مالك مختلف: ما نكشف وجوده — 404 ودّي.

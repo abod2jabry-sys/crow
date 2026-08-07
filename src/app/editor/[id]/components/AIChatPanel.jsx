@@ -1,5 +1,7 @@
 "use client";
 import { memo, useRef, useEffect, useState } from "react";
+import { CREDIT_COSTS, ensureCredits, refreshCredits } from "@/lib/credits-client";
+import { notify } from "@/lib/notify";
 
 // Crisp 1.5-stroke inline SVGs — a small icon set used across the chat panel.
 // We avoid emojis entirely (user feedback: "الايقوانت باين موقع عادي مو
@@ -208,7 +210,7 @@ function AIChatPanel({ projectId, aiCommand, setAiCommand, aiProcessing, aiMessa
     try { if (sessionStorage.getItem(sessionKey)) { autoAnalyzedRef.current = true; return; } } catch {}
     autoAnalyzedRef.current = true;
     try { sessionStorage.setItem(sessionKey, "1"); } catch {}
-    const analyzeCmd = "حلّل الفيديو وارجع قائمة أوامر قابلة للتنفيذ (أزرار فقط): موشن/بيرول/رفع";
+    const analyzeCmd = "حلّل الفيديو تحليلاً أولياً: تقرير جودة قصير (قوة الافتتاحية + الإيقاع + ملاحظة بصرية إن لزم) ثم قائمة أوامر قابلة للتنفيذ (أزرار فقط): موشن/بيرول/رفع/مؤثرات";
     // Tiny delay so the project payload (segments / motion codes) has had
     // a chance to load into the editor's context block.
     setTimeout(() => { try { executeAICommand(analyzeCmd); } catch {} }, 800);
@@ -699,6 +701,12 @@ function AIChatPanel({ projectId, aiCommand, setAiCommand, aiProcessing, aiMessa
            isRecording ? <I.recording width="14" height="14" /> :
            <I.mic width="16" height="16" />}
         </button>
+        {/* كلفة الأمر ظاهرة دائماً قبل الضغط — كانت مخفيّة خلف الهوفر فقط. */}
+        {!aiProcessing && (
+          <span className="credit-hint" title="كل أمر شات يخصم من رصيد الكردت">
+            ⚡{CREDIT_COSTS.chat}
+          </span>
+        )}
         {aiProcessing ? (
           // When the AI is thinking, swap the send button for a Stop button
           // so the user can take back / cancel the request mid-flight.
@@ -711,9 +719,19 @@ function AIChatPanel({ projectId, aiCommand, setAiCommand, aiProcessing, aiMessa
           </button>
         ) : (
           <button
-            onClick={() => executeAICommand(aiCommand)}
+            onClick={async () => {
+              // فحص كفاية الرصيد قبل الرحلة (رسالة مبكرة). الخصم الفعلي
+              // يتم على السيرفر داخل /api/project/ai-agent.
+              const r = await ensureCredits(CREDIT_COSTS.chat);
+              if (!r.ok) { notify.error(`رصيدك ما يكفي لهذا الأمر — يحتاج ${CREDIT_COSTS.chat} كردت.`); return; }
+              try { await executeAICommand(aiCommand); } finally { refreshCredits(); }
+            }}
             disabled={!aiCommand.trim()}
             className="ai-chat-send"
+            data-credit-cost={CREDIT_COSTS.chat}
+            // زر أيقوني ضيّق — الشارة تُعرض بجانبه (credit-hint) لا داخله.
+            data-credit-badge="off"
+            title={`إرسال — يكلّف ${CREDIT_COSTS.chat} كردت`}
           >
             <I.send width="16" height="16" />
           </button>

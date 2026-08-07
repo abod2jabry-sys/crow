@@ -1,4 +1,7 @@
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { NextResponse } from "next/server";
+import { serverError } from "@/lib/api-error";
+import { denyIfNotOwner } from "@/lib/ownership";
 import { writeFile, readFile, rename, unlink } from "fs/promises";
 import { join } from "path";
 import { existsSync, createWriteStream } from "fs";
@@ -62,8 +65,12 @@ export async function POST(request) {
     if (!projectId || (!file && !videoUrl)) {
       return NextResponse.json({ error: "projectId و (file أو videoUrl) مطلوبين" }, { status: 400 });
     }
+    // بوابة الملكية المركزية بالـmiddleware تقرأ أجسام JSON فقط — والطلب هنا
+    // multipart، فلولا هذا الفحص يقدر أي مستخدم مسجّل يكتب في مشروع غيره.
+    const denied = await denyIfNotOwner(NextResponse, request, String(projectId));
+    if (denied) return denied;
 
-    const projectDir = join(process.cwd(), "projects", projectId);
+    const projectDir = join(PROJECTS_ROOT, projectId);
     let filename;
     let filePath;
     let description;
@@ -136,9 +143,11 @@ export async function POST(request) {
       }
     } catch(e) {}
 
-    // Cap duration at 2s per project overlay rule
+    // سقف مدة اللقطة المرفوعة: حتى 5ث (سبلت الهوك يحتاج تغطية الهوك كله بدل 2ث
+    // قصيرة). كشف التداخل يبقى على نافذة MAX_OVERLAY_SEC الأضيق.
     const MAX_OVERLAY_SEC = 2;
-    const cappedDuration = Math.min(duration, MAX_OVERLAY_SEC);
+    const MAX_UPLOAD_SEC = 5;
+    const cappedDuration = Math.min(duration, MAX_UPLOAD_SEC);
 
     // Overlap detection: compute effective time range of every existing overlay,
     // reject this upload (or auto-shift) if it would collide.
@@ -214,6 +223,6 @@ export async function POST(request) {
     await atomicWriteJSON(motionPath, motionCodes);
     return NextResponse.json({ success: true, filename, segmentIndex });
   } catch (err) {
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return serverError("project/upload-broll", err);
   }
 }

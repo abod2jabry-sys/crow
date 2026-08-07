@@ -8,7 +8,9 @@
  * Body: { projectId, itemId, wordStartTime, wordEndTime, oldText, newText }
  */
 
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { NextResponse } from "next/server";
+import { serverError } from "@/lib/api-error";
 import { readFile, writeFile } from "fs/promises";
 import { join } from "path";
 
@@ -20,7 +22,7 @@ export async function POST(request) {
     if (!projectId || newText == null || wordStartTime == null) {
       return NextResponse.json({ error: "مطلوب projectId و newText و wordStartTime" }, { status: 400 });
     }
-    const projectDir = join(process.cwd(), "projects", String(projectId));
+    const projectDir = join(PROJECTS_ROOT, String(projectId));
     const EPS = 0.05; // seconds tolerance for matching word timing
 
     // 1. Update speech_blocks.json (source of truth for words)
@@ -89,6 +91,6 @@ export async function POST(request) {
     return NextResponse.json({ success: true });
   } catch (err) {
     console.error("edit-caption-word error:", err);
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return serverError("project/edit-caption-word", err);
   }
 }

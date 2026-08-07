@@ -11,8 +11,12 @@
 // التخزين: projects/podcasts/<podcastId>/  (audio.m4a + transcript.json +
 // clips.json + meta.json + progress.json + [source.<ext> للملف المرفوع]).
 
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { NextResponse } from "next/server";
+import { serverError } from "@/lib/api-error";
 import { getSessionUser } from "@/lib/auth";
+import { chargeOrDeny } from "@/lib/charge-server";
+import { safeMediaExt, ALLOWED_VIDEO_EXT } from "@/lib/upload-safety";
 import { mkdir, writeFile, readFile, unlink } from "fs/promises";
 import { existsSync, createWriteStream } from "fs";
 import { join } from "path";
@@ -33,7 +37,7 @@ const ENV = { ...process.env, PATH: `${EXTRA_PATH}:${process.env.PATH || "/usr/b
 const run = (cmd, opts = {}) => execAsync(cmd, { env: ENV, maxBuffer: 64 * 1024 * 1024, ...opts });
 
 function podcastDir(id) {
-  return join(process.cwd(), "projects", "podcasts", String(id));
+  return join(PROJECTS_ROOT, "podcasts", String(id));
 }
 
 async function setProgress(id, progress, status, extra = {}) {
@@ -98,6 +102,11 @@ export async function POST(request) {
   try {
     const contentType = request.headers.get("content-type") || "";
     const id = uuidv4().split("-")[0];
+    // خصم كردت تحليل الحلقة على السيرفر (تنزيل + تفريغ + Claude) — كان مجاناً
+    // لمن يستدعي المسار مباشرة.
+    const denied = chargeOrDeny(request, "podcastAnalyze", id);
+    if (denied) return denied;
+
     const dir = podcastDir(id);
     await mkdir(dir, { recursive: true });
 
@@ -115,7 +124,8 @@ export async function POST(request) {
       if (!file) return NextResponse.json({ error: "ملف مطلوب" }, { status: 400 });
       fileName = file.name || "podcast.mp4";
       title = fileName;
-      const ext = (fileName.split(".").pop() || "mp4").toLowerCase();
+      // الامتداد من اسم ملف العميل — يُعقَّم قبل بناء المسار وأوامر ffmpeg/yt-dlp.
+      const ext = safeMediaExt(fileName, "mp4", [...ALLOWED_VIDEO_EXT, "mp3", "m4a", "wav", "aac", "ogg"]);
       sourcePath = join(dir, `source.${ext}`);
       // كتابة الملف المرفوع للقرص (stream).
       const ws = createWriteStream(sourcePath);
@@ -145,6 +155,6 @@ export async function POST(request) {
     return NextResponse.json({ podcastId: id });
   } catch (err) {
     console.error("[podcast ingest] fatal", err);
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return serverError("podcast/ingest", err);
   }
 }

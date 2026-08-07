@@ -1,6 +1,9 @@
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { NextResponse } from "next/server";
+import { serverError } from "@/lib/api-error";
 import { writeFile, readFile } from "fs/promises";
 import { join } from "path";
+import { trimSegmentTails, syncDecisionsToSegments } from "@/lib/tail-trim";
 import { withProjectLock, writeJsonAtomic } from "@/lib/project-lock";
 
 function buildFinalSegments(decisions, silences) {
@@ -20,6 +23,8 @@ function buildFinalSegments(decisions, silences) {
           start: item.start,
           end: item.end,
           text: item.text,
+          // تُنقل مع القرار حتى لا يُعاد تشذيب المقطع في كل حفظ.
+          ...(item.tailTrimmed ? { tailTrimmed: true } : {}),
           outputStart: currentOut,
           outputEnd: currentOut + (item.end - item.start)
         });
@@ -103,6 +108,32 @@ function anchorSegmentsToWords(decisions, speechBlocks) {
     return decisions.map(d => anchorDecisionToWords(d, speechBlocks, removeRanges));
 }
 
+// ─── دمج مقاطع keep المتداخلة زمنياً في الأصل ──────────────────────────────
+// الجذر: استرجاع المستخدم لكلمات ممسوحة يُنشئ قرار keep مستقلاً لكل كلمة، ثم
+// anchorDecisionToWords يوسّع كل واحد بتولرنس ±0.15s + بادينج (+0.10 ذيل)،
+// فيبلع كل مقطع الكلمة المجاورة وتتداخل حدوده مع اللي بعده (start < prev.end).
+// الرندر (ffmpeg concat) يقص كل مقطع [start,end] حرفياً فيعيد الأصل المتداخل
+// ⇒ الكلام «يعلّق ويتكرر». المعاينة تشغّل الأصل خطّياً وتقفز للأمام فقط، فتمرّ
+// على التداخل كمرور واحد سلس. فالمخرَج الصحيح = المقاطع مدموجة (= ما تعرضه
+// المعاينة). ندمج هنا عند المصدر فتتطابق segments_decision/final_segments/
+// captions ويتصحّح الرندر (المعاينة==الرندر). ندمج فقط المتداخل فعلاً
+// (start < prev.end) — لا نجسر فجوات حقيقية بين التيكات.
+function mergeOverlappingKeeps(decisions) {
+    const sorted = [...decisions].sort((a, b) => (a.start - b.start) || (a.end - b.end));
+    const out = [];
+    for (const d of sorted) {
+        const prev = out[out.length - 1];
+        if (d.status === "keep" && prev && prev.status === "keep" && d.start < prev.end - 1e-3) {
+            prev.end = Math.max(prev.end, d.end);
+            const t = (d.text || "").trim();
+            if (t) prev.text = ((prev.text || "").trim() + " " + t).trim();
+        } else {
+            out.push({ ...d });
+        }
+    }
+    return out;
+}
+
 export async function POST(request) {
     try {
         const payload = await request.json();
@@ -116,7 +147,7 @@ export async function POST(request) {
         // replace-broll/update-broll/regenerate-motion — نسلسل كل الجسم تحت
         // قفل المشروع ونكتب ذرّياً (نفس نمط build-motion-template).
         return await withProjectLock(String(projectId), async () => {
-        const projectDir = join(process.cwd(), "projects", String(projectId));
+        const projectDir = join(PROJECTS_ROOT, String(projectId));
         const meta = JSON.parse(await readFile(join(projectDir, "meta.json"), "utf-8"));
         const videoInfo = JSON.parse(await readFile(join(projectDir, "video_info.json"), "utf-8"));
 
@@ -126,7 +157,8 @@ export async function POST(request) {
 
         // skill-port بند ٥: ثبّت حدود القرارات على الكلمات قبل أي بناء حتى تبقى
         // segments_decision / final_segments / captions كلها متطابقة.
-        const anchoredDecisions = anchorSegmentsToWords(decisions, speechBlocks);
+        // ثم ادمج مقاطع keep المتداخلة (استرجاع كلمة-بكلمة) فلا يكرّر الرندر الأصل.
+        const anchoredDecisions = mergeOverlappingKeeps(anchorSegmentsToWords(decisions, speechBlocks));
 
         // 1. Save anchored decisions & silences (always — fast)
         await writeJsonAtomic(join(projectDir, "segments_decision.json"), anchoredDecisions);
@@ -146,6 +178,14 @@ export async function POST(request) {
         // 2. Build segment mapping (always — fast)
         const fps = Math.round(videoInfo.fps || 30);
         const finalSegmentsList = buildFinalSegments(anchoredDecisions, silences || []);
+        // تشذيب ذيول السكوت — **إلزامي هنا أيضاً**: هذا المسار يعيد بناء المقاطع
+        // عند كل حفظ/تعديل بعد المعالجة، وبدونه يُمحى التشذيب الذي طبّقته خطوة ٢
+        // فترجع السكتات (شكوى المستخدم: «لسه موجودة السكتات»). المصدر واحد:
+        // trimSegmentTails في lib/tail-trim.js يستهلكه المساران.
+        try {
+          await trimSegmentTails(join(projectDir, "audio.wav"), finalSegmentsList);
+          await syncDecisionsToSegments(projectDir, finalSegmentsList);
+        } catch (e) { console.error("[TailTrim] تخطّي:", e?.message); }
         const segmentMeta = buildSegmentMeta(finalSegmentsList, fps);
 
         const totalNewDuration = segmentMeta.reduce((sum, s) => sum + (s.end - s.start), 0);
@@ -226,6 +266,6 @@ export async function POST(request) {
 
     } catch (error) {
         console.error("Timeline Update Error:", error);
-        return NextResponse.json({ error: error.message }, { status: 500 });
+        return serverError("project/update-timeline", error);
     }
 }

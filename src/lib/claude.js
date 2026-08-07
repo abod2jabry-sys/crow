@@ -36,6 +36,15 @@ function resolveModel(explicit) {
   return raw.replace(/^anthropic\//, "");
 }
 
+// الموديل الخفيف للمهام الميكانيكية البسيطة (تصحيح نصي، ترجمة كلمات بحث،
+// فحص vision نعم/لا للقطات) — Haiku بثلث سعر Sonnet ($1/$5 مقابل $3/$15).
+// قابل للتبديل فوراً عبر env لو لاحظنا فرق جودة: CLAUDE_LIGHT_MODEL=claude-sonnet-4-6
+// المهام الحساسة (باسّات القص، اقتراح الموشن، الهدلاينات، مطابقة لقطات
+// المستخدم) تبقى على الموديل الافتراضي — لا تمرر lightModel() لها.
+export function lightModel() {
+  return (process.env.CLAUDE_LIGHT_MODEL || "claude-haiku-4-5").replace(/^anthropic\//, "");
+}
+
 /**
  * Low-level call. Returns the assistant's reply text (first text block).
  * @param {string} prompt        User prompt (Arabic or English)
@@ -57,24 +66,49 @@ export async function claudeChat(prompt, opts = {}) {
 
   const userContent = opts.contentBlocks || prompt;
 
-  try {
-    const msg = await client.messages.create({
-      model,
-      max_tokens,
-      temperature,
-      messages: [{ role: "user", content: userContent }],
-    });
-    // content is an array of blocks; we only care about the first text block.
-    const textBlock = (msg.content || []).find(b => b.type === "text");
-    return textBlock?.text || "";
-  } catch (err) {
-    // Wrap Anthropic SDK errors with friendly context
-    const status = err?.status;
-    const hint = status === 401 ? " (تحقق من ANTHROPIC_API_KEY)" :
-                 status === 402 ? " (رصيد منخفض)" :
-                 status === 429 ? " (rate-limited — جرّب بعد ثانية)" : "";
-    throw new Error(`Claude call failed: ${err?.message || err}${hint}`);
+  // Retry on TRANSIENT failures only. The cut pipeline fires many Claude calls
+  // in a burst (3 cut passes + headlines + motion + broll-vision), which can
+  // hit a rate-limit (429) or overload (529) window. Without retry, a single
+  // transient blip silently degrades the cut (callAI swallows the throw → "{}"
+  // → all cut passes no-op). Retrying with backoff makes the pipeline robust.
+  //   Retryable:  429 (rate limit), 500/502/503/529 (server/overload),
+  //               network errors (no status — ECONNRESET, fetch failed…).
+  //   NOT retryable: 400 (bad request), 401 (auth), 402 (low credit), 404.
+  const maxAttempts = opts.maxAttempts ?? 4;
+  let lastErr;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const msg = await client.messages.create({
+        model,
+        max_tokens,
+        temperature,
+        messages: [{ role: "user", content: userContent }],
+      });
+      // content is an array of blocks; we only care about the first text block.
+      const textBlock = (msg.content || []).find(b => b.type === "text");
+      return textBlock?.text || "";
+    } catch (err) {
+      lastErr = err;
+      const status = err?.status;
+      const retryable = status === 429 || status === 529 ||
+                        status === 500 || status === 502 || status === 503 ||
+                        status == null; // no status = network-level failure
+      if (!retryable || attempt === maxAttempts) break;
+      // Honor Retry-After when present, else exponential backoff w/ jitter.
+      const retryAfter = Number(err?.headers?.["retry-after"]);
+      const backoffMs = Number.isFinite(retryAfter) && retryAfter > 0
+        ? retryAfter * 1000
+        : Math.min(16000, 800 * 2 ** (attempt - 1)) + Math.floor(Math.random() * 400);
+      console.warn(`[claudeChat] transient error (status=${status ?? "net"}) attempt ${attempt}/${maxAttempts} — retrying in ${backoffMs}ms: ${err?.message || err}`);
+      await new Promise(r => setTimeout(r, backoffMs));
+    }
   }
+  // All attempts exhausted (or non-retryable) — wrap with friendly context.
+  const status = lastErr?.status;
+  const hint = status === 401 ? " (تحقق من ANTHROPIC_API_KEY)" :
+               status === 402 ? " (رصيد منخفض)" :
+               status === 429 ? " (rate-limited — استُنفدت المحاولات)" : "";
+  throw new Error(`Claude call failed: ${lastErr?.message || lastErr}${hint}`);
 }
 
 /**

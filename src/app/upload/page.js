@@ -1,6 +1,8 @@
 "use client";
 import { useState, useRef, useCallback, useMemo, useEffect } from "react";
 import { useRouter } from "next/navigation";
+import { notify } from "@/lib/notify";
+import { startUpload, resetUpload } from "@/lib/upload-manager";
 
 export default function UploadPage() {
   const [dragOver, setDragOver] = useState(false);
@@ -26,86 +28,13 @@ export default function UploadPage() {
     setShotFiles(prev => [...prev, ...valid].slice(0, 10));
   }, []);
   const removeShot = useCallback((idx) => setShotFiles(prev => prev.filter((_, i) => i !== idx)), []);
-  const uploadShots = useCallback(async (projectId) => {
-    if (!shotFiles.length) return;
-    setStatusMsg("جاري رفع لقطاتك...");
-    const failed = [];
-    for (const f of shotFiles) {
-      try {
-        const fd = new FormData();
-        fd.append("projectId", projectId);
-        fd.append("file", f);
-        const res = await fetch("/api/project/upload-user-broll", { method: "POST", body: fd });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || data.error) failed.push(`${f.name}: ${data.error || "فشل الرفع"}`);
-      } catch (e) { failed.push(`${f.name}: ${e.message}`); }
-    }
-    if (failed.length) alert("⚠ بعض اللقطات ما اترفعت:\n" + failed.join("\n"));
-  }, [shotFiles]);
-
-  // رفع ملف واحد (chunked للكبير، مباشر للصغير) ويرجّع projectId. يُعاد استخدامه
-  // للفيديو الأساسي وللفيديوهات الإضافية (كلٌّ مشروع مؤقّت يُدمج ثم يُحذف).
-  const uploadOne = useCallback(async (file, mode, onProg) => {
-    // 8MB: يبقى تحت سقف جسم الطلب عبر middleware في Next 16 (~10MB) وخفيف على الذاكرة.
-    const CHUNK_SIZE = 8 * 1024 * 1024;
-    if (file.size > CHUNK_SIZE) {
-      const initRes = await fetch("/api/upload-chunked", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ fileName: file.name, fileSize: file.size, action: "init", mode }),
-      });
-      const { projectId } = await initRes.json();
-      if (!projectId) throw new Error("فشل بدء الرفع");
-      const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
-      for (let i = 0; i < totalChunks; i++) {
-        const chunk = file.slice(i * CHUNK_SIZE, Math.min((i + 1) * CHUNK_SIZE, file.size));
-        const cf = new FormData();
-        cf.append("chunk", chunk); cf.append("projectId", projectId);
-        cf.append("chunkIndex", i.toString()); cf.append("totalChunks", totalChunks.toString());
-        const r = await fetch("/api/upload-chunked", { method: "PUT", body: cf });
-        if (!r.ok) throw new Error(`فشل رفع الجزء ${i + 1}`);
-        onProg?.(Math.round(((i + 1) / totalChunks) * 95));
-      }
-      const fr = await fetch("/api/upload-chunked", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ projectId, fileName: file.name, action: "finalize" }),
-      });
-      const res = await fr.json();
-      if (res.error) throw new Error(res.error);
-      onProg?.(100);
-      return projectId;
-    }
-    const fd = new FormData();
-    fd.append("video", file);
-    const response = await new Promise((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProg?.(Math.round((e.loaded / e.total) * 100)); };
-      xhr.onload = () => { xhr.status === 200 ? resolve(JSON.parse(xhr.responseText)) : reject(new Error("فشل الرفع")); };
-      xhr.onerror = () => reject(new Error("خطأ بالاتصال"));
-      xhr.open("POST", "/api/upload?mode=" + encodeURIComponent(mode));
-      xhr.send(fd);
-    });
-    return response.projectId;
-  }, []);
-
-  // دمج: الفيديوهات الإضافية (مشاريع مؤقّتة) تُدمج على المشروع الأساسي بالترتيب
-  // فتصير فيديو واحد متّصل، ثم تُحذف المؤقّتة. الفيديو الواحد لا يمرّ من هنا.
-  const concatExtras = useCallback(async (projectId, extraProjectIds) => {
-    if (!extraProjectIds?.length) return;
-    setStatusMsg("جاري دمج الفيديوهات في فيديو واحد...");
-    try {
-      await fetch("/api/project/concat-extra-videos", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ projectId, extraProjectIds }),
-      });
-    } catch { /* best-effort — يكمل بالفيديو الأول لو فشل الدمج */ }
-  }, []);
 
   const handleFiles = useCallback((fileList) => {
     const validFiles = Array.from(fileList).filter(f =>
       f.type.startsWith("video/") || f.name.match(/\.(mp4|mov|avi|mkv|webm)$/i)
     );
     if (validFiles.length === 0) {
-      alert("يرجى رفع ملفات فيديو صالحة");
+      notify.warning("الملف مو فيديو — ارفع mp4 أو mov أو webm.");
       return;
     }
     setFiles(prev => [...prev, ...validFiles]);
@@ -121,6 +50,9 @@ export default function UploadPage() {
     handleFiles(e.dataTransfer.files);
   }, [handleFiles]);
 
+  // الرفع انتقل إلى src/lib/upload-manager.js ليبقى حيّاً بعد مغادرة هذه
+  // الصفحة. هنا فقط: نطلقه، ونغادر بمجرد معرفة معرّف المشروع (بعد init —
+  // أي قبل رفع أي بايت)، والبقية تُعرَض وتكتمل في صفحة المعالجة.
   const handleUpload = async () => {
     if (files.length === 0) return;
     setUploading(true);
@@ -134,24 +66,14 @@ export default function UploadPage() {
     const mode = ALLOWED_MODES.includes(urlMode) ? urlMode : "ai";
 
     try {
-      // الفيديو الأساسي — نفس الأسلوب القديم تماماً (فيديو واحد = بلا دمج).
-      const mainId = await uploadOne(files[0], mode, setProgress);
-
-      // فيديوهات إضافية (فيديوهين فأكثر) → مشاريع مؤقّتة ثم دمج بالترتيب على الأساسي.
-      if (files.length > 1) {
-        const extraIds = [];
-        for (let i = 1; i < files.length; i++) {
-          setStatusMsg(`جاري رفع الفيديو ${i + 1} من ${files.length}...`);
-          setProgress(0);
-          extraIds.push(await uploadOne(files[i], mode, setProgress));
-        }
-        await concatExtras(mainId, extraIds);
-      }
-
-      await uploadShots(mainId);
+      resetUpload();
+      setStatusMsg("جاري التجهيز…");
+      // يرجع فور اكتمال init — لا ينتظر رفع الملف.
+      const mainId = await startUpload({ files, shotFiles, mode });
       router.push(`/processing/${mainId}`);
     } catch (err) {
-      alert("حصل خطأ أثناء الرفع: " + err.message);
+      notify.error("تعثّر الرفع. تأكّد من الاتصال وجرّب مرة ثانية.");
+      console.error("[upload] failed:", err);
       setUploading(false);
     }
   };

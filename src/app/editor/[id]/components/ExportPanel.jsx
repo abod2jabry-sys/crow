@@ -1,9 +1,10 @@
 "use client";
 import { memo } from "react";
 
-function ExportPanel({ projectId, captionStyle, headlineYPosition, headlineXPosition, headlineScale, headlineStyle, fontId, logoUrl, logoPosition, rendering, setRendering, renderProgress, setRenderProgress, exportStage, setExportStage, exportedVideoUrl, setExportedVideoUrl, toast, colorSettings, effectsSettings, hasUnsavedChanges, handleSaveAndRebuild }) {
+function ExportPanel({ projectId, captionStyle, captionTick, captionYPosition, captionScale, captionBlend, hlText, hlBg, hookStyle, backgroundOverlay, headlineYPosition, headlineXPosition, headlineScale, headlineStyle, fontId, logoUrl, logoPosition, rendering, setRendering, renderProgress, setRenderProgress, exportStage, setExportStage, exportedVideoUrl, setExportedVideoUrl, toast, colorSettings, effectsSettings, hasUnsavedChanges, handleSaveAndRebuild }) {
 
   const startRender = async (previewOnly = false) => {
+    if (rendering) return; // حارس ضد النقر المزدوج — تصدير واحد فقط في كل مرة
     setRendering(true); setRenderProgress(5);
     setExportStage(previewOnly ? "جاري المعاينة..." : "جاري بدء التصدير...");
     toast.info(previewOnly ? "جاري تجهيز معاينة (كابشن + هدلاين + بي رول)..." : "جاري تجهيز الفيديو النهائي...");
@@ -26,6 +27,14 @@ function ExportPanel({ projectId, captionStyle, headlineYPosition, headlineXPosi
           projectId,
           step: 7,
           captionStyle,
+          captionTick: captionTick || false,
+          captionYPosition: captionYPosition || 0,
+          captionScale: captionScale || 1,
+          captionBlend: captionBlend || "",
+          hlText: hlText || "#000000",
+          hlBg: hlBg || "#ffffff",
+          hookStyle: hookStyle || 1,
+          backgroundOverlay: backgroundOverlay || null,
           headlineYPosition: headlineYPosition || 0,
           headlineXPosition: headlineXPosition || 0,
           headlineScale: headlineScale || 1,
@@ -38,11 +47,14 @@ function ExportPanel({ projectId, captionStyle, headlineYPosition, headlineXPosi
           effectsSettings: effectsSettings || null,
         })
       });
+      if (!res.ok) throw new Error("render_start_failed");
       const data = await res.json();
       if (data.error) throw new Error(data.error);
       setRenderProgress(10); setExportStage("جاري الرندر...");
     } catch (e) {
-      toast.error("فشل التصدير: " + e.message);
+      // رسالة ودّية بلا تفاصيل تقنية (تُسجَّل التفاصيل في كونسول المطوّر فقط).
+      console.error("[export] start failed:", e);
+      toast.error("تعذّر بدء التصدير. حاول مرة ثانية بعد لحظات.");
       setRendering(false);
     }
   };

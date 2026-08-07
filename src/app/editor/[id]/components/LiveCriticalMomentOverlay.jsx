@@ -71,7 +71,7 @@ export default function LiveCriticalMomentOverlay({ project, currentTime, fontFa
     const key = `${active.start.toFixed(2)}#${wIdx}`;
     if (wIdx >= 0 && key !== sfx.current.lastKey) {
       sfx.current.lastKey = key;
-      try { const a = new Audio(sfxUrl("hit2.mp3")); a.volume = 0.45; a.play().catch(() => {}); } catch {}
+      try { const a = new Audio(sfxUrl("hit.wav")); a.volume = 0.5; a.play().catch(() => {}); } catch {}
     }
   }, [active, wIdx]);
 
@@ -97,7 +97,7 @@ export default function LiveCriticalMomentOverlay({ project, currentTime, fontFa
       <span
         style={{
           display: "inline-block",
-          fontSize: "9.375cqh", // 180px on a 1920px stage
+          fontSize: "6.25cqh", // 120px on a 1920px stage (صُغّر بطلب المستخدم)
           fontWeight: 900,
           fontFamily: fontFamily || "'IBM Plex Sans Arabic', Arial, sans-serif",
           color: "#fff",

@@ -48,9 +48,18 @@ export async function POST(request) {
       return NextResponse.json(okMsg);
     }
 
-    // وضع التطوير: لا مزود إيميل — نرجع الرابط مباشرة.
-    console.log("[auth/forgot] رابط الاستعادة (وضع تطوير):", resetUrl);
-    return NextResponse.json({ ...okMsg, devResetUrl: resetUrl });
+    // لا مزوّد إيميل. الرابط يُطبع في لوق السيرفر دائماً.
+    // ⚠️ إرجاعه في الرد مسموح **بالتطوير فقط** — في الإنتاج كان يعني
+    // استيلاءً كاملاً على أي حساب: يكفي معرفة الإيميل لقراءة رابط
+    // إعادة التعيين من رد الـAPI بلا وصول للبريد.
+    console.log("[auth/forgot] رابط الاستعادة:", resetUrl);
+    if (process.env.NODE_ENV !== "production") {
+      return NextResponse.json({ ...okMsg, devResetUrl: resetUrl });
+    }
+    console.error(
+      "[auth/forgot] RESEND_API_KEY غير مضبوط — ما انرسل إيميل الاستعادة للمستخدم."
+    );
+    return NextResponse.json(okMsg);
   } catch (err) {
     console.error("[auth/forgot]", err);
     return NextResponse.json(

@@ -1,3 +1,4 @@
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { readFile } from "fs/promises";
 import { join } from "path";
 import { existsSync } from "fs";
@@ -14,7 +15,7 @@ export async function POST(request) {
     const apiKey = process.env.OPENROUTER_API_KEY;
     if (!apiKey) return new Response(JSON.stringify({ error: "مفتاح API مفقود" }), { status: 500, headers: { "Content-Type": "application/json" } });
 
-    const projectDir = join(process.cwd(), "projects", projectId);
+    const projectDir = join(PROJECTS_ROOT, projectId);
 
     // Gather project data
     let speechBlocks = [];

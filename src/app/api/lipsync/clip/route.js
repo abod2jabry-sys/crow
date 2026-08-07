@@ -1,6 +1,8 @@
 // إنشاء مشروع عادي من نتيجة اللبسنق (نمط podcast/clip action=editor).
 // المدخل: { lipsyncId, mode? }. يرجّع { projectId } → العميل يروح /processing/<projectId>.
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { NextResponse } from "next/server";
+import { serverError } from "@/lib/api-error";
 import { getSessionUser } from "@/lib/auth";
 import { mkdir, writeFile, readFile, stat, copyFile } from "fs/promises";
 import { existsSync } from "fs";
@@ -10,7 +12,7 @@ import { v4 as uuidv4 } from "uuid";
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
 
-const lipsyncDir = (id) => join(process.cwd(), "projects", "lipsync", String(id));
+const lipsyncDir = (id) => join(PROJECTS_ROOT, "lipsync", String(id));
 const ALLOWED_MODES = ["ai", "split-broll", "broll-only", "split-motion"];
 
 export async function POST(request) {
@@ -26,7 +28,7 @@ export async function POST(request) {
     try { lmeta = JSON.parse(await readFile(join(ldir, "meta.json"), "utf-8")); } catch {}
 
     const projectId = uuidv4().split("-")[0];
-    const projectDir = join(process.cwd(), "projects", projectId);
+    const projectDir = join(PROJECTS_ROOT, projectId);
     await mkdir(projectDir, { recursive: true });
     const inputPath = join(projectDir, "input.mp4");
     await copyFile(resultPath, inputPath);
@@ -51,6 +53,6 @@ export async function POST(request) {
     return NextResponse.json({ projectId, fileName });
   } catch (err) {
     console.error("[lipsync clip]", err);
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return serverError("lipsync/clip", err);
   }
 }

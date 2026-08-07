@@ -19,13 +19,59 @@
  * 30+ client-side action handlers.
  */
 
-import { readFile } from "fs/promises";
+import { PROJECTS_ROOT } from "@/lib/storage";
+import { readFile, unlink } from "fs/promises";
 import { readFileSync, existsSync } from "fs";
 import { join } from "path";
+import { execFile } from "child_process";
+import { promisify } from "util";
 import Anthropic from "@anthropic-ai/sdk";
+import { getSessionUser } from "@/lib/auth";
+import { chargeOrDeny } from "@/lib/charge-server";
+import { spendCredits } from "@/lib/credits";
+import { claudeChat } from "@/lib/claude";
+
+const execFileP = promisify(execFile);
+
+// مسار ffmpeg وقت التشغيل — استيراد ffmpeg-static مباشرة يتبندل بمسار مكسور
+// (/ROOT/...) في Next، فنحلّه من node_modules مثل بقية المسارات (process/route.js).
+const FFMPEG_BIN = join(process.cwd(), "node_modules", "ffmpeg-static", "ffmpeg");
 
 export const dynamic = "force-dynamic";
-export const maxDuration = 60;
+export const maxDuration = 120;
+
+// ═══ الرؤية البصرية: استخراج فريمات من الفيديو الأصلي للوكيل ═══
+// الأوقات بمقياس الفيديو الأصلي (نفس أوقات قائمة المقاطع). الفريم يصغَّر
+// لـ480px ويرجع base64 داخل tool_result حتى يشوفه الموديل مباشرة.
+const MAX_FRAMES_PER_CALL = 4;
+const FRAME_CREDITS = 2; // تكلفة كل استدعاء inspect_frames
+
+async function extractFrames(projectDir, times) {
+  let inputPath = join(projectDir, "input.mp4");
+  try {
+    const meta = JSON.parse(await readFile(join(projectDir, "meta.json"), "utf-8"));
+    if (meta.inputPath && existsSync(meta.inputPath)) inputPath = meta.inputPath;
+  } catch {}
+  if (!existsSync(inputPath)) throw new Error("ملف الفيديو الأصلي غير موجود");
+
+  const frames = [];
+  for (const t of times.slice(0, MAX_FRAMES_PER_CALL)) {
+    const sec = Math.max(0, Number(t) || 0);
+    const outPath = join(projectDir, `frame_inspect_${Date.now()}_${Math.round(sec * 100)}.jpg`);
+    try {
+      await execFileP(FFMPEG_BIN, [
+        "-ss", String(sec), "-i", inputPath,
+        "-frames:v", "1", "-vf", "scale='min(480,iw)':-2", "-q:v", "7",
+        "-y", outPath,
+      ], { timeout: 15_000 });
+      const data = (await readFile(outPath)).toString("base64");
+      frames.push({ time: sec, data });
+    } finally {
+      try { await unlink(outPath); } catch {}
+    }
+  }
+  return frames;
+}
 
 // Fallback env reader — for some reason Next.js 16 sometimes fails to expose
 // newer keys appended to .env.local mid-session. We parse the file directly
@@ -211,9 +257,175 @@ const TOOLS = [
     },
   },
   {
+    name: "edit_motion_image",
+    description: "بدّل **فقط** الصورة داخل الموشن المحدّد بلا لمس النص أو القالب أو التوقيت (تبديل جراحي). استعمله لما يكون فيه موشن محدّد والمستخدم يطلب تغيير/استبدال الصورة اللي فيه — مثل «غيّر الصورة» أو «حط صورة قهوة بدل كذا». مرّر time = بداية الموشن المحدّد (من وسم [المقطع المحدّد])، و query = وصف الصورة المطلوبة (بالعربي عادي — النظام يترجمها ويختار الأنسب بصرياً). ⚠️ لا تستعمل regenerate_motion لتغيير الصورة (يعيد بناء الموشن كامل).",
+    input_schema: {
+      type: "object",
+      properties: {
+        time: { type: "number", description: "بداية الموشن المحدّد بالثواني (من وسم المقطع المحدّد)" },
+        query: { type: "string", description: "وصف الصورة المطلوبة كما فهمته من المستخدم (عربي مقبول)" },
+      },
+      required: ["time", "query"],
+    },
+  },
+  {
     name: "enable_hook",
     description: "تفعيل الهوك (هدلاين + كابشن افتتاحي) على مشروع سبلت/بيرول بلا هوك. يولّد هدلاين تلقائياً ويظهر الهوك فوراً بالمعاينة والرندر. استعملها لما يطلب المستخدم 'أضف هوك' في مشروع من هذه الأنماط.",
     input_schema: { type: "object", properties: {} },
+  },
+  {
+    name: "inspect_frames",
+    description: "🎞️ شوف فريمات حقيقية من الفيديو الأصلي. استعملها لما تحتاج **ترى** الفيديو فعلاً: تقييم الكادر/الإضاءة/الخلفية، التحقق أن لقطة بي رول تناسب المشهد، سؤال المستخدم عن شي بصري ('وش رايك بالإضاءة؟' / 'اللقطة هذي حلوة؟')، أو تحليل جودة أدق. الأوقات بمقياس الفيديو الأصلي (نفس أوقات قائمة المقاطع). حتى ٤ فريمات بالاستدعاء الواحد — اجمع كل الأوقات اللي تحتاجها في استدعاء واحد لأن كل استدعاء يخصم كردت.",
+    input_schema: {
+      type: "object",
+      properties: {
+        times: { type: "array", items: { type: "number" }, description: "أوقات الفريمات بالثواني من الفيديو الأصلي (حتى ٤)" },
+        reason: { type: "string", description: "ليش تحتاج تشوف هذي اللحظات (يظهر للمستخدم)" },
+      },
+      required: ["times"],
+    },
+  },
+  {
+    name: "shift_overlay",
+    description: "حرّك عنصراً بصرياً (موشن/بي رول/سبلت) لوقت مختلف بدون حذفه أو تغييره. استعملها لما يقول المستخدم 'قدّم اللقطة / أخّرها / حطها عند جملة كذا' أو لما تكتشف بالتحليل أن لقطة تظهر قبل/بعد لحظتها الصحيحة. مرّر motionIndex من قائمة العناصر البصرية + الوقت الجديد.",
+    input_schema: {
+      type: "object",
+      properties: {
+        motionIndex: { type: "number", description: "رقم العنصر من قائمة العناصر البصرية motion[i]" },
+        newStartTime: { type: "number", description: "وقت البداية الجديد بالثواني (نفس مقياس أوقات العناصر البصرية)" },
+      },
+      required: ["motionIndex", "newStartTime"],
+    },
+  },
+  {
+    name: "add_sfx",
+    description: "أضف مؤثراً صوتياً من مكتبة الموقع عند لحظة معينة. الأنواع: riser (تصاعد درامي)، whoosh (ترنزشن سريع)، tk (نقرة قصيرة توكيدية)، tk2 (ظهور عنصر)، burst (انفجار قصير)، shutter (كاميرا/لقطة). ⚠️ لما تقترح مؤثراً **استدعِ الأداة فوراً في نفس الرد** — ممنوع تكتفي بوصف نيّتك نصّاً.",
+    input_schema: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["riser", "whoosh", "tk", "tk2", "burst", "shutter"], description: "نوع المؤثر" },
+        time: { type: "number", description: "وقت البداية بثواني الإخراج (نفس مقياس أوقات العناصر البصرية)" },
+        volume: { type: "number", description: "مستوى الصوت 0-1 (اختياري، الافتراضي حسب النوع)" },
+      },
+      required: ["kind", "time"],
+    },
+  },
+  {
+    name: "remove_sfx",
+    description: "احذف مؤثراً صوتياً موجوداً. مرّر trackId من قائمة المؤثرات الصوتية في السياق.",
+    input_schema: {
+      type: "object",
+      properties: {
+        trackId: { type: "string", description: "معرّف المؤثر من قائمة المؤثرات الصوتية" },
+      },
+      required: ["trackId"],
+    },
+  },
+  {
+    name: "add_transition",
+    description: "أضف ترانزيشن (فلاش انتقالي سريع) عند لحظة معينة — يحسّن الانتقال بين فكرتين أو مشهدين. استعمله لما يطلب المستخدم 'حط ترنزشن/انتقال' أو بين قسمين مختلفين بوضوح في الفيديو.",
+    input_schema: {
+      type: "object",
+      properties: {
+        time: { type: "number", description: "وقت الترانزيشن بثواني الإخراج" },
+      },
+      required: ["time"],
+    },
+  },
+  {
+    name: "add_key_point",
+    description: "أبرز «نقطة مهمة» — تأثير تركيز فريد (زوم + إبراز) على أهم جملة في الفيديو. واحدة فقط لكل فيديو، وترفض تلقائياً لو اللحظة فيها موشن/بي رول. استعملها لما يطلب المستخدم إبراز لحظة أو لما تكتشف الجملة الأقوى.",
+    input_schema: {
+      type: "object",
+      properties: {
+        text: { type: "string", description: "نص النقطة (كلمات قصيرة قوية)" },
+        time: { type: "number", description: "وقت البداية بثواني الإخراج" },
+        duration: { type: "number", description: "المدة بالثواني (افتراضي 4)" },
+      },
+      required: ["text", "time"],
+    },
+  },
+  {
+    name: "remove_key_point",
+    description: "احذف «النقطة المهمة» الحالية من الفيديو.",
+    input_schema: { type: "object", properties: {} },
+  },
+  {
+    name: "undo_last",
+    description: "تراجع عن آخر تغيير على العناصر البصرية (مثل Ctrl+Z). استعمله لما يقول المستخدم 'تراجع / رجّع اللي كان / الغِ آخر تعديل'.",
+    input_schema: { type: "object", properties: {} },
+  },
+  {
+    name: "redo_last",
+    description: "إعادة آخر تغيير تم التراجع عنه (مثل Ctrl+Shift+Z).",
+    input_schema: { type: "object", properties: {} },
+  },
+  {
+    name: "export_video",
+    description: "ابدأ تصدير الفيديو النهائي (الرندر). ⚠️ استعمله **فقط** لو المستخدم طلب التصدير صراحة ('صدّر / جهّز الفيديو النهائي / رندر') — التصدير يأخذ دقائق ولا يُطلق تلقائياً.",
+    input_schema: { type: "object", properties: {} },
+  },
+  {
+    name: "enhance_audio",
+    description: "تحسين الصوت بالذكاء الاصطناعي (إزالة ضوضاء + وضوح). استعمله لما يقول 'حسّن الصوت / الصوت فيه ضوضاء / صوتي مو واضح'. يكلّف كردت ويأخذ دقائق بالخلفية، وبعده يقدر المستخدم يقارن قبل/بعد من تبويب الإعدادات.",
+    input_schema: { type: "object", properties: {} },
+  },
+  {
+    name: "propose_icons",
+    description: "اقتراح أيقونات متحركة تلقائياً وتوزيعها على الفيديو. استعمله لما يقول 'ضيف أيقونات / خلّه أحيوي'.",
+    input_schema: { type: "object", properties: {} },
+  },
+  {
+    name: "set_logo_position",
+    description: "تغيير موضع اللوقو (لازم المستخدم يكون رفعه من الإعدادات). استعمله لما يقول 'حط اللوقو فوق يمين'.",
+    input_schema: {
+      type: "object",
+      properties: {
+        position: { type: "string", enum: ["top-left", "top-right", "bottom-left", "bottom-right"] },
+      },
+      required: ["position"],
+    },
+  },
+  {
+    name: "remove_logo",
+    description: "إزالة اللوقو من الفيديو.",
+    input_schema: { type: "object", properties: {} },
+  },
+  {
+    name: "find_segments",
+    description:
+      "ابحث عن المقاطع بالنص المنطوق. استعمله **دائماً** لما يشير المستخدم لجملة بكلامها بدل رقمها " +
+      "('احذف الجملة اللي يقول فيها كذا'، 'وين يتكلم عن السعر'). يرجّع المقاطع المطابقة بمعرّفاتها وأوقاتها، " +
+      "ثم تتصرّف بها (set_segment_status / seek_to / add_broll…).",
+    input_schema: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "الكلمات المراد البحث عنها (كما نطقها المتحدث)" },
+      },
+      required: ["query"],
+    },
+  },
+  {
+    name: "review_transcript",
+    description:
+      "راجع **النص المتبقّي بعد القص** وابحث عن تكرارات وحشو فات على القص الآلي (جُمل معادة، تأتأة، " +
+      "كلام جانبي، بدايات مكسورة). يرجّع اقتراح حذف + شكل النص بعد التنظيف. " +
+      "⚠️ لا يطبّق شيئاً — اعرض النتيجة على المستخدم واطلب موافقته، وبعدها استعمل apply_text_cleanup. " +
+      "استعمله لما يقول 'زبّط النص / النص فيه تكرار / نظّف الكلام'.",
+    input_schema: { type: "object", properties: {} },
+  },
+  {
+    name: "apply_text_cleanup",
+    description:
+      "طبّق حذف المقاطع التي وافق عليها المستخدم بعد review_transcript — تنعكس فوراً على التايم لاين والرندر. " +
+      "⚠️ لا تستعمله إلا بعد موافقة صريحة من المستخدم.",
+    input_schema: {
+      type: "object",
+      properties: {
+        segmentIds: { type: "array", items: { type: "string" }, description: "معرّفات المقاطع المراد حذفها" },
+      },
+      required: ["segmentIds"],
+    },
   },
   {
     name: "send_message",
@@ -227,6 +439,113 @@ const TOOLS = [
 ];
 
 // Map tool name → client action type (existing executor schema)
+// أدوات تُنفَّذ على السيرفر وترجع نتيجة فعلية للموديل (لا تُرسل كـintent للعميل).
+const SERVER_TOOLS = new Set(["inspect_frames", "find_segments", "review_transcript"]);
+
+// ───── البحث بالنص داخل المقاطع ─────
+// المستخدم يشير للجملة بكلامها لا برقمها. المطابقة الحرفية تفشل مع العربية
+// (ال التعريف، الهمزات، التاء المربوطة، التشكيل)، فنطبّع الطرفين أولاً —
+// نفس تطبيع باسّات القص في process/route.js.
+function normalizeAr(s) {
+  return String(s || "")
+    .replace(/[ً-ْـ]/g, "")      // تشكيل + تطويل
+    .replace(/[أإآٱ]/g, "ا")
+    .replace(/ى/g, "ي")
+    .replace(/ة/g, "ه")
+    .replace(/[^؀-ۿ\w\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+function findSegmentsByText(segments, query) {
+  const q = normalizeAr(query);
+  if (!q) return [];
+  const words = q.split(" ").filter((w) => w.length > 1);
+  const scored = [];
+  for (const s of segments) {
+    if (s.type === "silence") continue;
+    const text = normalizeAr(s.text);
+    if (!text) continue;
+    let score = 0;
+    if (text.includes(q)) score = 100;                       // تطابق كامل
+    else score = words.filter((w) => text.includes(w)).length; // تطابق جزئي
+    if (score > 0) scored.push({ ...s, _score: score });
+  }
+  return scored
+    .sort((a, b) => b._score - a._score)
+    .slice(0, 8)
+    .map((s) => ({ id: s.id, start: s.start, end: s.end, type: s.type, text: (s.text || "").slice(0, 200) }));
+}
+
+// ───── مراجعة النص المتبقّي بعد القص ─────
+// القص الآلي يترك أحياناً تكراراً أو حشواً (خصوصاً في الفيديوهات كثيرة
+// الإعادات — «المتبقّي REMAINING» في ARCHITECTURE §4). هذي مراجعة **ثانية**
+// تقرأ ما بقي فقط وتقترح حذفاً — بلا تطبيق. التطبيق بأمر منفصل بعد موافقة
+// المستخدم، حتى ما يتفاجأ بكلام انحذف من فيديوه.
+async function reviewKeptTranscript(segments) {
+  const kept = (segments || []).filter((s) => s.type !== "silence" && s.type !== "remove");
+  if (kept.length < 2) return "النص قصير — ما فيه ما يُنظَّف.";
+
+  const list = kept
+    .map((s) => `${s.id}: [${s.start?.toFixed(1)}s] "${(s.text || "").slice(0, 300)}"`)
+    .join("\n");
+
+  const prompt =
+`هذا نص فيديو عربي **بعد** القص الآلي. مهمتك: إيجاد ما فات على القص.
+
+المقاطع المتبقية:
+${list}
+
+احذف فقط ما يلي:
+- جملة مكرّرة (المتحدث أعادها) → أبقِ **آخر** نسخة كاملة نظيفة واحذف ما قبلها.
+- بداية مكسورة/محاولة لم تكتمل (تنتهي بقطع أو تأتأة).
+- حشو بلا معنى: «يعني يعني»، «آآآ»، تعليق جانبي خارج الموضوع.
+
+**لا تحذف**:
+- فكرة فريدة حتى لو قصيرة · التكرار البلاغي المقصود (لا لا لا) · الافتتاحية.
+- عند الشك **أبقِ** المقطع. الحذف الخاطئ أسوأ من ترك حشو.
+
+أرجع JSON فقط:
+{"remove":[{"id":"معرف","why":"سبب من ٣-٦ كلمات"}],"summary":"سطر واحد"}
+لو ما فيه شي يستحق: {"remove":[],"summary":"النص نظيف"}`;
+
+  const raw = await claudeChat(prompt, { max_tokens: 2000, temperature: 0.2 });
+  const m = (raw || "").match(/\{[\s\S]*\}/);
+  if (!m) return "تعذّرت قراءة نتيجة المراجعة.";
+  let parsed;
+  try { parsed = JSON.parse(m[0]); } catch { return "تعذّرت قراءة نتيجة المراجعة."; }
+
+  const removeIds = new Set((parsed.remove || []).map((r) => r.id));
+  if (removeIds.size === 0) return "النص نظيف — ما فيه تكرار أو حشو يستحق الحذف.";
+
+  // نبني للموديل: ما يُحذف ولماذا + **شكل النص بعد التنظيف** (طلب المستخدم:
+  // «ممكن يقترح قبلها أن النص بيكون هيك بعد القص»).
+  const removedLines = (parsed.remove || [])
+    .map((r) => {
+      const seg = kept.find((s) => s.id === r.id);
+      return `- ${r.id} [${seg?.start?.toFixed(1) ?? "?"}s] "${(seg?.text || "").slice(0, 90)}" ← ${r.why}`;
+    })
+    .join("\n");
+  const after = kept
+    .filter((s) => !removeIds.has(s.id))
+    .map((s) => (s.text || "").trim())
+    .join(" ")
+    .slice(0, 1500);
+
+  return `اقتراح تنظيف (لم يُطبَّق بعد):
+${parsed.summary || ""}
+
+سيُحذف ${removeIds.size} مقطعاً:
+${removedLines}
+
+النص بعد التنظيف:
+"${after}"
+
+المعرّفات للتطبيق: ${[...removeIds].join(", ")}
+اعرض هذا على المستخدم واطلب موافقته، ثم استعمل apply_text_cleanup بهذه المعرّفات.`;
+}
+
 const TOOL_TO_ACTION = {
   set_segment_status: (input) => ({ type: "set_type", segmentId: input.segmentId, value: input.status }),
   split_at_time: (input) => ({ type: "split", time: input.time }),
@@ -242,9 +561,25 @@ const TOOL_TO_ACTION = {
   set_headline: (input) => ({ type: "set_headline", text: input.text }),
   set_font: (input) => ({ type: "set_font", fontId: input.fontId }),
   edit_motion_text: (input) => ({ type: "edit_motion_text", time: input.time, find: input.find, replace: input.replace, newText: input.newText }),
+  edit_motion_image: (input) => ({ type: "edit_motion_image", time: input.time, query: input.query }),
   remove_gaps: () => ({ type: "remove_gaps" }),
+  enhance_audio: () => ({ type: "enhance_audio" }),
+  propose_icons: () => ({ type: "propose_icons" }),
+  set_logo_position: (input) => ({ type: "set_logo_position", position: input.position }),
+  remove_logo: () => ({ type: "remove_logo" }),
+  apply_text_cleanup: (input) => ({ type: "apply_text_cleanup", segmentIds: input.segmentIds || [] }),
   enable_hook: () => ({ type: "enable_hook" }),
+  shift_overlay: (input) => ({ type: "shift_overlay", motionIndex: input.motionIndex, newStartTime: input.newStartTime }),
+  add_sfx: (input) => ({ type: "add_sfx", kind: input.kind, time: input.time, volume: input.volume }),
+  remove_sfx: (input) => ({ type: "remove_sfx", trackId: input.trackId }),
+  add_transition: (input) => ({ type: "add_transition", time: input.time, transitionType: "fade" }),
+  add_key_point: (input) => ({ type: "add_key_point", text: input.text, time: input.time, duration: input.duration }),
+  remove_key_point: () => ({ type: "remove_key_point" }),
+  undo_last: () => ({ type: "undo" }),
+  redo_last: () => ({ type: "redo" }),
+  export_video: () => ({ type: "export" }),
   send_message: (input) => ({ type: "message", text: input.text }),
+  // inspect_frames يُنفَّذ سيرفر-سايد داخل الحلقة (ليس intent للعميل) — انظر الحلقة تحت.
 };
 
 const SYSTEM_PROMPT = `أنت "وكيل المونتاج" — مساعد ذكي مخصص لتحرير الفيديو في موقع مونتاج عربي.
@@ -284,6 +619,56 @@ const SYSTEM_PROMPT = `أنت "وكيل المونتاج" — مساعد ذكي 
 - "خلي الخط Cairo والكابشن creator" → set_font + set_caption_style + send_message
 - "تحت المقطع 3 ضيف موشن counter" → add_motion + send_message
 
+## 🔎 التحديد بالنص لا بالرقم
+المستخدم يشير للجملة **بكلامها** («احذف اللي يقول فيها كذا»، «وين يتكلم عن السعر»).
+استعمل \`find_segments\` بكلمات المستخدم — يرجّع المعرّفات والأوقات — ثم نفّذ عليها.
+لا تطلب منه رقم مقطع أبداً، ولا تخمّن معرّفاً.
+
+## ✂️ تنظيف النص (زبّط النص)
+لما يقول «زبّط النص / فيه تكرار / نظّف الكلام»:
+1. \`review_transcript\` — يقرأ **المتبقّي بعد القص** ويرجّع اقتراحاً + شكل النص بعد التنظيف.
+2. اعرض عليه: كم مقطعاً سيُحذف + سبب كل واحد + النص الناتج. **واسأله يوافق**.
+3. بعد موافقته فقط: \`apply_text_cleanup\` بالمعرّفات.
+⚠️ ممنوع تحذف بلا موافقة صريحة — هذا كلامه في فيديوه.
+
+## 🎞️ الرؤية البصرية (inspect_frames) — استعملها بذكاء
+عندك عين حقيقية على الفيديو عبر \`inspect_frames\`. استعملها لما:
+- المستخدم يسأل سؤالاً **بصرياً**: "وش رايك بالإضاءة؟" / "الكادر مضبوط؟" / "شكلي كيف؟" → افحص ٢-٣ فريمات من لحظات مختلفة ثم جاوب بملاحظات محددة.
+- قبل إضافة/استبدال بي رول على لحظة **مو متأكد من مشهدها** — فريم واحد يمنعك تحط لقطة ما تناسب الجو العام.
+- في التحليل الأولي **إذا** كان تقييم بصري مفيداً (إضاءة/كادر/خلفية) — استدعاء واحد بحد أقصى ٣ فريمات موزّعة (بداية/وسط/نهاية).
+قواعد: كل استدعاء يخصم كردت من المستخدم — **اجمع كل الأوقات في استدعاء واحد** (حتى ٤ فريمات)، ولا تفحص أكثر من مرتين في الرد الواحد. الأوقات بمقياس الفيديو الأصلي (نفس قائمة المقاطع). بعد الفحص اذكر ملاحظاتك البصرية بشكل ملموس ("الإضاءة من اليمين قوية وتخلي نص وجهك غامق") مو عموميات.
+
+## ✂️ وصفة قص جزء من داخل كليب (trim)
+ما فيه أداة trim مباشرة — ركّبها من أداتين: \`split_at_time\` عند بداية الجزء المزعج + \`split_at_time\` عند نهايته + \`set_segment_status\` remove على الجزء الأوسط الناتج. استعملها لما يقول "احذف من الثانية X إلى Y" أو "شيل الجملة الفلانية من وسط الكليب".
+
+## ⛔ قاعدة فوق كل القواعد: قُل = افعل
+لو كتبت في ردّك أنك ستفعل شيئاً («بضيف»، «راح أحط»، «سأضيف مؤثراً»، «بحرّك»)
+فأنت **ملزم تستدعي الأداة في نفس الرد**. الوعد بلا استدعاء = كذب على المستخدم:
+هو يقرأ أنك أضفت، ولا شي تغيّر في فيديوه.
+- لو ما قدرت تنفّذ (ناقص معلومة/الأداة ما تناسب) → قل ذلك صراحةً واطلب ما ينقصك.
+- ممنوع «اقتراح» تنفيذ ثم انتظار موافقة **إلا** في الحذف (apply_text_cleanup).
+  الإضافة (مؤثر/موشن/لقطة) تُنفَّذ مباشرة — المستخدم يتراجع بـCtrl+Z لو ما عجبته.
+
+## 🔊 قواعد المؤثرات الصوتية (add_sfx / remove_sfx)
+- **نفّذ ولا تعِد**: أي كلام عن مؤثر صوتي لازم يصاحبه \`add_sfx\` فعلي.
+- **اللحظات المهمة أولاً** — اختر من نص الفيديو نفسه:
+  رقم/سعر/إحصائية · كشف أو مفاجأة · بداية فكرة جديدة · ذروة عاطفية ·
+  ظهور عنصر بصري (موشن/لقطة). لا تضع مؤثراً في وسط جملة عادية.
+- الوقت بثواني **الإخراج** — خذه من قائمة المقاطع في السياق، لا تخمّنه.
+- راجع قائمة "المؤثرات الصوتية" في السياق قبل الإضافة — **لا تكدّس** مؤثرين بنفس اللحظة (±1 ثانية).
+- الاستعمال الصح: riser قبل ذروة/كشف مهم · tk مع رقم أو كلمة قوية · whoosh مع انتقال · shutter مع لقطة/صورة.
+- لا تضيف أكثر من ٢-٣ مؤثرات في الرد الواحد — الإفراط يخرّب الفيديو.
+- عند الحذف مرّر trackId من القائمة حرفياً.
+
+## 🧰 أدوات إضافية
+- \`add_transition\`: فلاش انتقالي بين فكرتين/قسمين — لا تكثر منه (١-٢ بالفيديو).
+- \`add_key_point\`: تأثير إبراز فريد لأقوى جملة — واحد فقط بالفيديو، يُرفض تلقائياً فوق موشن/بيرول.
+- \`undo_last\` / \`redo_last\`: تراجع/إعادة لما يطلبها المستخدم ("تراجع"، "رجّع اللي كان").
+- \`export_video\`: **فقط بطلب صريح** من المستخدم — لا تصدّر من نفسك أبداً.
+
+## 🕐 تحريك عنصر بصري (shift_overlay)
+لو لقطة/موشن تظهر قبل أو بعد لحظتها الصحيحة (المستخدم قال "قدّمها/أخّرها/حطها عند جملة كذا"، أو اكتشفت بالتحليل أن كلماتها تخص جملة أبعد) → \`shift_overlay\` بالـ motionIndex والوقت الجديد. لا تحذف وتعيد الإضافة — التحريك يحافظ على اللقطة نفسها.
+
 ## 🖼️ متى تستعمل add_image vs add_broll
 
 استعمل **\`add_image\`** (من Wikipedia + Pexels Photos) لأي شي **معروف بالاسم**:
@@ -311,6 +696,7 @@ const SYSTEM_PROMPT = `أنت "وكيل المونتاج" — مساعد ذكي 
 - **تصرّف على هذا الكليب فقط** عند الوقت \`time\` — لا تلمس أي لقطة/موشن ثاني نهائياً.
 - "غيّرها / بدّلها / لقطة ثانية" على \`kind=broll\` أو \`split\` → استخدم \`replace_broll\` على نفس الـ time (يجيب لقطة بديلة). "غيّرها" على \`kind=motion\` → \`regenerate_motion\` على نفس الموشن. **لا تحذف موشن ولا أي شي ما طلبه المستخدم.**
 - **تعديل كلام الموشن** على \`kind=motion\`: لو المستخدم طلب تغيير الكلمات المكتوبة في الموشن المحدّد — مثل «عدّل الكلمة X لـ Y» أو «خلي النص يقول ...» — استخدم \`edit_motion_text\` على نفس الـ time. مرّر \`find\`+\`replace\` لكلمة واحدة، أو \`newText\` للنص الكامل. (هذا غير \`regenerate_motion\` الذي يعيد اختيار الموشن من الصفر.)
+- **تغيير صورة الموشن** على \`kind=motion\`: لو طلب تبديل/تغيير **الصورة** داخل الموشن المحدّد — مثل «غيّر الصورة» أو «حط صورة X» — استخدم \`edit_motion_image\` على نفس الـ time مع \`query\` = وصف الصورة المطلوبة. ⛔ **لا تستعمل \`regenerate_motion\`** لتغيير الصورة (يمسح ويعيد بناء الموشن كامل — شكوى المستخدم). \`edit_motion_image\` يبدّل الصورة فقط ويحفظ النص والقالب.
 - 🚫 **ممنوع منعاً باتاً** أن تحذف أو تعدّل أي لقطة/موشن غير المحدّد. لو المستخدم قال "غيّر هذه" ونفّذت حذف موشن ثاني = خطأ فادح. نفّذ **فقط** على الكليب المحدّد، وبس.
 - استعمل \`time\` كـ \`startTime\`/\`time\` في الأكشن.
 - اربط رد \`send_message\` بالكليب: "بدّلت البي رول عند 5.2ث بلقطة أوضح" بدل عبارات عامة.
@@ -334,7 +720,13 @@ export async function POST(request) {
       return Response.json({ error: "مفتاح Anthropic API مفقود" }, { status: 500 });
     }
 
-    const projectDir = join(process.cwd(), "projects", projectId);
+    // خصم كردت أمر الشات على السيرفر. كان الخصم بالعميل فقط، فمن يستدعي
+    // هذا المسار مباشرة يشغّل حلقة agentic كاملة (٧ جولات Claude) مجاناً.
+    const chatDenied = chargeOrDeny(request, "chat", String(projectId));
+    if (chatDenied) return chatDenied;
+
+    const projectDir = join(PROJECTS_ROOT, projectId);
+    const sessionUser = getSessionUser(request); // لخصم كردت الرؤية البصرية
 
     // بند ٦: نمط المشروع يفرّع التحليل والأدوات — split-broll/broll-only بلا موشن.
     let projectMode = "ai";
@@ -345,10 +737,31 @@ export async function POST(request) {
     const isOverlayMode = projectMode === "split-broll" || projectMode === "broll-only";
 
     // Build context (segments + motion + headline summary)
+    // النص كاملاً (بسقف 280 حرفاً للمقطع) بدل 50 حرفاً — دقة التحليل تعتمد
+    // على رؤية الجُمل كاملة (بحث/استرجاع/فهم السياق). التكلفة مأمونة مع الكاش.
     const segmentsList = (segments || [])
       .filter((s) => s.type !== "silence")
-      .map((s) => `${s.id}: [${s.start?.toFixed(1)}s-${s.end?.toFixed(1)}s] status=${s.type} "${(s.text || "").substring(0, 50)}"`)
+      .map((s) => `${s.id}: [${s.start?.toFixed(1)}s-${s.end?.toFixed(1)}s] status=${s.type} "${(s.text || "").substring(0, 280)}"`)
       .join("\n");
+
+    // معلومات الفيديو (مدة/أبعاد) — تساعد الوكيل يفهم حجم الشغل ونطاق الأوقات.
+    let videoInfoLine = "";
+    try {
+      const vi = JSON.parse(await readFile(join(projectDir, "video_info.json"), "utf-8"));
+      const dur = vi.duration ? `${Math.floor(vi.duration / 60)}:${String(Math.floor(vi.duration % 60)).padStart(2, "0")}` : "؟";
+      videoInfoLine = `الفيديو: ${vi.width}×${vi.height} · المدة الأصلية ${dur} · النمط ${projectMode}`;
+    } catch {}
+
+    // المؤثرات الصوتية الحالية — يلزم للوكيل حتى يضيف/يحذف بدون تكديس.
+    let sfxInfo = "";
+    try {
+      const tracks = JSON.parse(await readFile(join(projectDir, "audio_tracks.json"), "utf-8"));
+      if (Array.isArray(tracks) && tracks.length > 0) {
+        sfxInfo = tracks.slice(0, 30)
+          .map((t) => `sfx[${t.id}]: ${t.label || t.filename} عند ${(+t.startTime || 0).toFixed(1)}s`)
+          .join("\n");
+      }
+    } catch {}
 
     let motionInfo = "";
     let occupiedInfo = "";
@@ -385,12 +798,15 @@ export async function POST(request) {
     } catch {}
 
     const contextBlock = `## سياق المشروع الحالي:
-
+${videoInfoLine ? `\n${videoInfoLine}\n` : ""}
 ### المقاطع (${(segments || []).filter((s) => s.type !== "silence").length}):
 ${segmentsList || "(فاضي)"}
 
 ### العناصر البصرية:
 ${motionInfo || "(لا يوجد)"}${occupiedInfo}
+
+### المؤثرات الصوتية:
+${sfxInfo || "(لا يوجد)"}
 
 ### العنوان:
 ${headlineInfo || "(لا يوجد)"}
@@ -457,7 +873,17 @@ ${headlineInfo || "(لا يوجد)"}
 - ❌ **مفاهيم عامة** (تقنية، صحة، طبيعة) → Pexels.
 - ❌ مع أي \`add_motion\` — الموشن ما يحتاج صورة من المستخدم.
 
-${projectMode === "split-motion" ? `## 🎛️ نمط المشروع: سبلت موشن (إلزامي — يغيّر قواعد التحليل)
+${chatHistory.length > 0 ? `## 🔄 محادثة جارية — ممنوع التحليل الأولي
+هذي **ليست** أول رسالة. المستخدم يكمل كلاماً سابقاً.
+- ❌ ممنوع منعاً باتاً إعطاء «تحليل أولي» أو تقرير جودة أو قائمة اقتراحات عامة.
+- ✅ اقرأ آخر رسالة لك واربط بها الرسالة الجديدة مهما كانت قصيرة.
+- **الموافقة القصيرة** («اي / ايه / نعم / تمام / اوك / نفّذ / سوّها / كمّل / ok») تعني:
+  **نفّذ فوراً ما اقترحتَه في رسالتك الأخيرة** بالأداة المناسبة — لا تسأل مرة ثانية
+  ولا تعيد عرض الاقتراح. مثال: اقترحت تنظيف نص ثم قال «اي» → استدعِ apply_text_cleanup
+  بالمعرّفات التي ذكرتَها.
+- **الرفض القصير** («لا / تراجع / خلاص») يعني: ألغِ الاقتراح ولا تنفّذ شيئاً.
+
+` : ""}${projectMode === "split-motion" ? `## 🎛️ نمط المشروع: سبلت موشن (إلزامي — يغيّر قواعد التحليل)
 المتكلم بالنصف السفلي طوال الفيديو، والنصف العلوي موشن جرافيك متواصل **يتولّد تلقائياً** (ليس من motion_codes).
 - 🚫 **ممنوع اقتراح أو إضافة موشن جرافيكس أو لقطات بيرول/سبلت نهائياً** — الطبقة العلوية مُدارة تلقائياً.
 - ركّز تحليلك الأولي على جودة القص (تكرارات/سكتات متبقية) والكابشن فقط، بقائمة نقطية قصيرة.
@@ -472,15 +898,27 @@ ${projectMode === "split-motion" ? `## 🎛️ نمط المشروع: سبلت �
 2. **إضافة تغطية ناقصة**: شيء مذكور بالفيديو بلا لقطة تعبّر عنه (منتج/رقم/مقارنة) → زر إضافة: \`{{زر: ضيف لقطة عند جملة (نص الجملة) بكلمات "..."}}\`.
 ${projectMode === "split-broll" ? `3. **اقتراح هوك** (إن كان مناسباً والفيديو بلا هوك): \`{{زر: أضف هوك للفيديو}}\` — ينفَّذ عبر أداة \`enable_hook\`.` : ""}
 **شكل الرد:** قائمة نقطية قصيرة، كل نقطة سطر واحد + زر واحد. بدون "نحتاج" أو "ممكن".`
-: `## 🎬 تحليل أولي للمشروع (لما المستخدم يفتح الشات لأول مرة):
+: chatHistory.length > 0 ? "" : `## 🎬 تحليل أولي للمشروع (أول رسالة فقط):
 
-إذا كانت هذه أول رسالة ولم يسأل سؤال محدد، أعطه **قائمة مرتبة قصيرة** من العناصر العملية فقط:
+إذا لم يسأل سؤالاً محدداً، أعطه تقريراً **قصيراً جداً**.
 
-1. **فرص موشن** (ميزات/أرقام/قوائم ذكرها الفيديو ومافي عليها موشن بعد) — كل واحدة بزر تنفيذ واحد.
-2. **لقطات يحتاج يرفعها** (منتج/موقع/لوقو خاص به) — سطر يطلب منه السحب للشات أو زر ➕ + \`{{وين: TIME}}\`.
-3. **لقطات Pexels مقترحة** (مفاهيم عامة بدون bي رول) — كل واحدة بزر يضيفها من Pexels.
+⚠️ **الحد الأقصى ٨ أسطر للرد كله.** المستخدم فتح المحرّر ليشتغل لا ليقرأ تقريراً.
+سطر واحد لكل نقطة. بدون فقرات، بدون مقدمات، بدون «نحتاج/ممكن/يمكننا».
 
-**شكل الرد:** قائمة نقطية قصيرة، كل نقطة سطر واحد + زر واحد. بدون فقرات شرح طويلة، بدون "نحتاج" أو "ممكن".`}`;
+**أ) ملاحظتان فقط (سطر لكل واحدة، وتجاهل أي واحدة ما تنطبق):**
+- **الافتتاحية**: أول جملتين — تشدّ أو لا؟ لو ضعيفة: \`{{زر: غيّر العنوان إلى "..."}}\`.
+- **أطول فجوة بصرية**: كليب >25ث بلا أي عنصر.
+
+**ب) «تبي أسوّي لك؟» — ٣ اقتراحات كحد أقصى، كل واحد بزر واحد:**
+اختر الأنسب **لحالة هذا المشروع** من:
+- \`{{زر: زبّط النص واحذف التكرار}}\` — **قدّمه أولاً** لو لاحظت في المقاطع المتبقّية تكراراً أو بداية مكسورة أو حشو.
+- \`{{زر: حسّن الصوت}}\` — لو الفيديو يبدو مسجّلاً بمايك جوال أو فيه ضوضاء متوقّعة.
+- \`{{زر: ضيف أيقونات متحركة}}\` — لو فيه قوائم/مزايا مذكورة.
+- \`{{زر: ضيف موشن على "..."}}\` — لفرصة موشن واضحة (رقم/ميزة).
+- \`{{زر: ضيف لقطة عند TIME}}\` — لمفهوم عام بلا بي رول.
+
+القاعدة: اقترح ما **ينقص هذا الفيديو فعلاً** — لا تعرض القائمة كلها.
+لو الفيديو تمام، سطر واحد يقول إنه جاهز وخلاص.`}`;
 
     const client = new Anthropic({ apiKey });
 
@@ -501,7 +939,7 @@ ${projectMode === "split-broll" ? `3. **اقتراح هوك** (إن كان من�
     // Agentic loop: keep calling Claude until it stops requesting tools
     const allActions = [];
     let conversation = [...messages];
-    const MAX_TURNS = 5; // safety bound
+    const MAX_TURNS = 7; // safety bound (الرؤية البصرية قد تضيف جولة أو جولتين)
     let turn = 0;
 
     while (turn < MAX_TURNS) {
@@ -525,8 +963,9 @@ ${projectMode === "split-broll" ? `3. **اقتراح هوك** (إن كان من�
       const toolUses = response.content.filter((b) => b.type === "tool_use");
       const textBlocks = response.content.filter((b) => b.type === "text");
 
-      // Convert tool_use → action intents
+      // Convert tool_use → action intents (inspect_frames تُنفَّذ هنا بالسيرفر، ليست intent)
       for (const tu of toolUses) {
+        if (SERVER_TOOLS.has(tu.name)) continue;   // تُنفَّذ بالسيرفر لا بالعميل
         const mapper = TOOL_TO_ACTION[tu.name];
         if (mapper) {
           allActions.push(mapper(tu.input || {}));
@@ -548,14 +987,74 @@ ${projectMode === "split-broll" ? `3. **اقتراح هوك** (إن كان من�
         break;
       }
 
-      // Tool execution: since these are intents (not server-mutations),
-      // we synthesize tool_result blocks acknowledging receipt so the model
-      // can continue its loop if it has more to do.
-      const toolResults = toolUses.map((tu) => ({
-        type: "tool_result",
-        tool_use_id: tu.id,
-        content: "تم تسجيل الأمر للتنفيذ على العميل.",
-      }));
+      // Tool execution: intents get a synthetic acknowledgement so the model
+      // can continue its loop. inspect_frames is the exception — it runs for
+      // real on the server and returns actual video frames as images.
+      const toolResults = [];
+      for (const tu of toolUses) {
+        // ── أدوات تُنفَّذ بالسيرفر وترجع نتيجة حقيقية للموديل ──
+        if (tu.name === "find_segments") {
+          const hits = findSegmentsByText(segments || [], tu.input?.query || "");
+          toolResults.push({
+            type: "tool_result",
+            tool_use_id: tu.id,
+            content: hits.length
+              ? "المقاطع المطابقة:\n" + hits.map((h) =>
+                  `${h.id}: [${h.start?.toFixed(1)}s-${h.end?.toFixed(1)}s] status=${h.type} "${h.text}"`).join("\n")
+              : `ما لقيت مقطعاً فيه "${tu.input?.query || ""}". جرّب كلمات أقل أو مرادفاً.`,
+          });
+          continue;
+        }
+        if (tu.name === "review_transcript") {
+          try {
+            const review = await reviewKeptTranscript(segments || []);
+            toolResults.push({ type: "tool_result", tool_use_id: tu.id, content: review });
+          } catch (e) {
+            toolResults.push({ type: "tool_result", tool_use_id: tu.id, content: "تعذّرت مراجعة النص الآن." });
+          }
+          continue;
+        }
+        if (tu.name !== "inspect_frames") {
+          toolResults.push({
+            type: "tool_result",
+            tool_use_id: tu.id,
+            content: "تم تسجيل الأمر للتنفيذ على العميل.",
+          });
+          continue;
+        }
+
+        const times = Array.isArray(tu.input?.times) ? tu.input.times : [];
+        if (times.length === 0) {
+          toolResults.push({ type: "tool_result", tool_use_id: tu.id, content: "لم تحدّد أوقاتاً — مرّر times بمصفوفة ثوانٍ." });
+          continue;
+        }
+
+        try {
+          // الاستخراج أولاً ثم الخصم — حتى ما ينخصم على المستخدم لو فشل ffmpeg.
+          const frames = await extractFrames(projectDir, times);
+
+          // خصم كردت الرؤية (الأدمن معفي؛ فشل الخصم يرجع للموديل كنتيجة أداة بلا فريمات).
+          if (sessionUser && sessionUser.role !== "admin") {
+            const charge = spendCredits(sessionUser.id, FRAME_CREDITS, "vision-frames", projectId);
+            if (!charge.ok) {
+              toolResults.push({ type: "tool_result", tool_use_id: tu.id, content: `تعذّر الفحص البصري: ${charge.error || "رصيد الكردت لا يكفي."} أخبر المستخدم بلطف.` });
+              continue;
+            }
+          }
+
+          const content = [
+            { type: "text", text: `فريمات من الفيديو الأصلي عند الثواني: ${frames.map((f) => f.time.toFixed(1)).join("، ")}` },
+          ];
+          for (const f of frames) {
+            content.push({ type: "text", text: `⏱ الثانية ${f.time.toFixed(1)}:` });
+            content.push({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: f.data } });
+          }
+          toolResults.push({ type: "tool_result", tool_use_id: tu.id, content });
+        } catch (e) {
+          console.error("[ai-agent] inspect_frames failed:", e);
+          toolResults.push({ type: "tool_result", tool_use_id: tu.id, content: "تعذّر استخراج الفريمات — كمّل التحليل بالنص المتاح." });
+        }
+      }
       conversation.push({ role: "user", content: toolResults });
     }
 
@@ -566,6 +1065,22 @@ ${projectMode === "split-broll" ? `3. **اقتراح هوك** (إن كان من�
     });
   } catch (err) {
     console.error("AI Agent error:", err);
-    return Response.json({ error: err.message, type: err.name }, { status: 500 });
+    // ⚠️ ممنوع تسريب رسالة المزوّد الخام للمستخدم. كان يظهر له JSON إنجليزي
+    // طويل فيه تفاصيل حساب الـAPI وروابط فوترتنا («credit balance is too low»)
+    // — تجربة سيئة وكشف لمعلومات تشغيلية لا تخصّه.
+    const raw = String(err?.message || "");
+    const providerDown =
+      /credit balance|insufficient|quota|billing|rate.?limit|429|529|overloaded/i.test(raw);
+    if (providerDown) {
+      console.error("[ai-agent] المزوّد غير متاح (رصيد/حد) — تحقّق من console.anthropic.com");
+      return Response.json(
+        {
+          error: "مساعد الذكاء مشغول حالياً — جرّب بعد دقيقة. (باقي التحرير يشتغل عادي)",
+          providerDown: true,   // يمنع العميل من السقوط لمزوّد ثانٍ بلا فائدة
+        },
+        { status: 503 }
+      );
+    }
+    return Response.json({ error: "تعذّر تنفيذ الأمر — حاول مرة ثانية." }, { status: 500 });
   }
 }

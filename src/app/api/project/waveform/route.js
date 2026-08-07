@@ -1,8 +1,10 @@
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { NextResponse } from "next/server";
 import { readFile, writeFile, stat as fsStat } from "fs/promises";
 import { join } from "path";
 import { existsSync } from "fs";
 import { exec } from "child_process";
+import { activeInputPath } from "@/lib/enhanced-audio";
 
 export const dynamic = "force-dynamic";
 
@@ -27,11 +29,16 @@ export async function GET(request) {
     return NextResponse.json({ error: "id required" }, { status: 400 });
   }
 
-  const projectDir = join(process.cwd(), "projects", projectId);
+  const projectDir = join(PROJECTS_ROOT, projectId);
   const waveformPath = join(projectDir, "waveform.json");
 
   const meta = JSON.parse(await readFile(join(projectDir, "meta.json"), "utf-8"));
-  const inputPath = meta.inputPath;
+  // ⚠️ ممنوع الاعتماد على meta.inputPath خاماً: هو **مسار مطلق** مخزَّن وقت
+  // الرفع، فيبطل لو تغيّر اسم مستخدم النظام أو نُقل المجلد أو انتقلت المشاريع
+  // لقرص مشترك — والنتيجة أن الموجة الصوتية تختفي من التايم لاين بلا سبب ظاهر
+  // (حصل فعلاً: مشاريع محفوظة بمسار /Users/<اسم قديم>/…).
+  // activeInputPath يحلّ المسار من مجلد المشروع ويحترم زر الصوت المحسّن.
+  const inputPath = activeInputPath(projectDir, meta);
 
   if (!inputPath || !existsSync(inputPath)) {
     return NextResponse.json({ error: "Video file not found" }, { status: 404 });

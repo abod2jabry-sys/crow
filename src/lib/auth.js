@@ -74,6 +74,7 @@ export function createSession(userId, userAgent = "") {
   const token = randomBytes(32).toString("base64url");
   const now = Date.now();
   const db = getDb();
+  maybeCleanup(); // كنس الجلسات/التوكنات المنتهية (مرة كل ساعة كحد أقصى)
   db.prepare(
     `INSERT INTO sessions (token_hash, user_id, created_at, expires_at, user_agent)
      VALUES (?, ?, ?, ?, ?)`
@@ -162,4 +163,16 @@ export function cleanupExpired() {
   const db = getDb();
   db.prepare("DELETE FROM sessions WHERE expires_at < ?").run(Date.now());
   db.prepare("DELETE FROM password_resets WHERE expires_at < ?").run(Date.now());
+}
+
+// حارس معدّل: الكنس يُستدعى من createSession (كل تسجيل دخول) — بلا هذا
+// الحارس يمسح مع كل دخول بلا داعٍ. مرة كل ساعة كافية: الصفوف المنتهية
+// لا تُقبل أصلاً في getUserBySessionToken/consumePasswordReset، فالتنظيف
+// لتحرير المساحة لا للأمان.
+const CLEANUP_EVERY_MS = 3600_000;
+function maybeCleanup() {
+  const now = Date.now();
+  if (globalThis.__lastAuthCleanup && now - globalThis.__lastAuthCleanup < CLEANUP_EVERY_MS) return;
+  globalThis.__lastAuthCleanup = now;
+  try { cleanupExpired(); } catch (e) { console.error("[auth cleanup]", e.message); }
 }

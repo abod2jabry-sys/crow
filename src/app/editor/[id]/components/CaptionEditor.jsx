@@ -1,5 +1,6 @@
 "use client";
 import { memo, useState, useRef, useEffect } from "react";
+import { notify } from "@/lib/notify";
 
 function formatTime(sec) {
   if (sec == null || isNaN(sec)) return "0:00";
@@ -63,7 +64,7 @@ function CaptionEditor({ project, projectId, refreshProject, seekTo }) {
 
   const deleteLine = async (idx) => {
     if (saving) return;
-    if (!confirm("حذف هذه الكابشن؟")) return;
+    if (!(await notify.confirm({ title: "حذف هذه الكابشن؟", confirmText: "احذف", danger: true }))) return;
     setSaving(true);
     try {
       const res = await fetch("/api/project/update-caption-line", {

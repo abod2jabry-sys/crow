@@ -13,16 +13,23 @@ import { NextResponse } from "next/server";
 import { existsSync } from "fs";
 import { mkdir, readFile, writeFile, unlink, stat } from "fs/promises";
 import { join } from "path";
-import { exec } from "child_process";
+import { exec, spawn } from "child_process";
+import { PROJECTS_ROOT } from "@/lib/storage";
+import { enqueueRender, withBuildSlot, activeRender, RENDER_WORKERS } from "@/lib/render-queue";
 import { computeOverlayPlan, computeSplitRuns } from "@/lib/overlay-timing";
-import { buildLayerParts, buildSubCompositionHtml, computeTransitionPlan, SPLIT_TOP_PCT, SPLIT_TOP_SHIFT_PCT } from "@/lib/broll-layer";
+import { buildLayerParts, buildTransitionParts, buildSubCompositionHtml, computeTransitionPlan, TRANSITION_BLEND, TRANSITION_VOLUME, SPLIT_TOP_PCT, SPLIT_TOP_SHIFT_PCT } from "@/lib/broll-layer";
 import { buildCaptionParts, buildCaptionSubCompositionHtml, computeHookHits, hookWordCount } from "@/lib/caption-layer";
 import { HANDOFF_TIMING, HANDOFF_ZOOM_IN_LEAD, HANDOFF_SLIDE_PCT, HANDOFF_SCALE } from "@/lib/motion-handoff";
 import { FONTS, getFontFamily, DEFAULT_FONT_ID, GOOGLE_FONTS_URL } from "@/lib/fonts";
 import { ACCUM, stretchEmph, buildHookLines, mergeFirstSentence } from "@/lib/accum-hook";
-import { sfxUrl } from "@/lib/sfx-library";
+import { sfxUrl, SFX_LIBRARY, iconWhooshTimes, captionTickDef } from "@/lib/sfx-library";
+import { motionSignature } from "@/app/api/project/prebuild-motion-video/route";
 import { generateTopMotion } from "@/lib/topmotion";
 import { renderToken } from "@/lib/internal-key";
+// كان مستخدماً في السطر ~849 بلا استيراد ⇒ ReferenceError يفشّل **كل تصدير**.
+// المعاينة والتصدير لازم يقرآن نفس المسار (يحترم زر «الصوت المحسّن»)، وإلا
+// صدّرنا الصوت الخام بينما المستخدم يسمع المحسّن في المعاينة.
+import { activeInputPath } from "@/lib/enhanced-audio";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 600;
@@ -65,13 +72,21 @@ async function concatSegments(projectDir, inputPath, segments, videoInfo) {
     // -t dur       : duration on output
     // Re-encode video + audio with constant frame rate and matching
     // sample rate so the concat demuxer can stitch parts losslessly.
-    const fps = (videoInfo.fps || 30);
+    // fps التصدير = fps المصدر بسقف 30 (مصدر 24 يبقى 24)، وأبعاد الإخراج
+    // Full HD فتُبنى أجزاء القص أصلاً بالمقاس النهائي بدل ترك التصغير للرندر
+    // (أسرع بكثير: كروم كان يرسم إطارات 4K لكل فريم).
+    const fps = exportFps(videoInfo.fps);
+    const { W: outW, H: outH } = exportDims(videoInfo.width, videoInfo.height);
+    const scaleArg = `,scale=${outW}:${outH}:flags=bicubic`;
     // -map 0:v:0 -map 0:a:0 → explicit first video + first audio. The
     // user's iPhone .mov inputs ship with 3-4 audio streams (one stereo
     // mic track + multi-channel metadata). Without explicit mapping
     // ffmpeg sometimes picks the wrong one and the rendered audio
     // sounds wrong / out-of-sync with the original.
-    const cmd = `ffmpeg -y -ss ${preRoll} -i "${inputPath}" -ss ${fineSeek} -t ${dur} -map 0:v:0 -map 0:a:0 -r ${fps} -vf "fps=${fps}" -c:v libx264 -preset slow -crf 14 -c:a aac -b:a 192k -ar 48000 -ac 2 -movflags +faststart "${part}"`;
+    // -preset medium (كان slow): ‎-preset‎ يتحكّم بوقت الضغط وحجم الملف فقط —
+    // الجودة محكومة بـ‎-crf 14‎ وحده. قياس فعلي على فيديو ٣٠ث: slow=8.6ث/21.6م
+    // مقابل medium=6.3ث/22.4م ⇒ أسرع ٢٧٪ مقابل ملف أكبر ٤٪ بنفس الوضوح تماماً.
+    const cmd = `ffmpeg -y -ss ${preRoll} -i "${inputPath}" -ss ${fineSeek} -t ${dur} -map 0:v:0 -map 0:a:0 -r ${fps} -vf "fps=${fps}${scaleArg}" -c:v libx264 -preset medium -crf 14 -c:a aac -b:a 192k -ar 48000 -ac 2 -movflags +faststart "${part}"`;
     const r = await runCmd(cmd);
     if (r.error) throw new Error(`ffmpeg part ${i} failed: ${r.stderr?.slice(-400)}`);
   }
@@ -80,8 +95,8 @@ async function concatSegments(projectDir, inputPath, segments, videoInfo) {
   // -fflags +genpts ensures monotonic timestamps after concat. Re-encode
   // is intentional here too — copying often produces non-monotonic
   // timestamps when parts come from accurate-seek input.
-  const fps = videoInfo.fps || 30;
-  const concatCmd = `ffmpeg -y -fflags +genpts -f concat -safe 0 -i "${concatList}" -r ${fps} -c:v libx264 -preset slow -crf 14 -c:a aac -b:a 192k -ar 48000 -ac 2 -movflags +faststart "${cutPath}"`;
+  const fps = exportFps(videoInfo.fps);
+  const concatCmd = `ffmpeg -y -fflags +genpts -f concat -safe 0 -i "${concatList}" -r ${fps} -c:v libx264 -preset medium -crf 14 -c:a aac -b:a 192k -ar 48000 -ac 2 -movflags +faststart "${cutPath}"`;
   const r = await runCmd(concatCmd);
   if (r.error) throw new Error(`ffmpeg concat failed: ${r.stderr?.slice(-400)}`);
   // Cleanup parts + list
@@ -95,11 +110,45 @@ async function concatSegments(projectDir, inputPath, segments, videoInfo) {
 
 const escapeHtml = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
 
+// ───── مواصفات التصدير: Full HD، والفريمات بسقف 30 ─────
+//
+// قبل هذا كان التصدير **يتبع المصدر**: `videoInfo.width/height/fps` كما هي.
+// فيديو الجوّال 4K@24 كان يصدّر 4K@24 — يرندر ٤ أضعاف البكسلات بلا فائدة
+// (المنصّات تعرض 1080p) وينتج ملفاً ضخماً.
+//
+// المخرَج الآن: الجانب الأقصر 1080 مع الحفاظ على النسبة (طولي 1080×1920،
+// أفقي 1920×1080).
+//
+// الفريمات: **سقف** 30 لا إجبار. مصدر 24 يبقى 24 — رفعه لـ30 يكرّر إطارات
+// (كل خامس إطار مضاعف) فيكبر الملف ويظهر تقطيع خفيف في الحركة بلا أي كسب.
+// مصدر 60 ينزل لـ30 لأن المنصّات ما تستفيد من الزائد.
+const EXPORT_FPS_CAP = 30;
+const EXPORT_SHORT_SIDE = 1080;
+
+/** فريمات التصدير: fps المصدر بسقف 30 (وبحد أدنى معقول لو المصدر مكسور). */
+export function exportFps(srcFps) {
+  const f = Number(srcFps);
+  if (!Number.isFinite(f) || f <= 0) return EXPORT_FPS_CAP;
+  return Math.min(Math.round(f * 1000) / 1000, EXPORT_FPS_CAP);
+}
+
+/** أبعاد التصدير النهائية من أبعاد المصدر (أرقام زوجية يتطلّبها libx264). */
+export function exportDims(srcW, srcH) {
+  const w = Number(srcW) || 1080;
+  const h = Number(srcH) || 1920;
+  const short = Math.min(w, h);
+  // ما نكبّر مصدراً أصغر من 1080 — التكبير يضيف حجماً بلا تفاصيل.
+  const scale = short > EXPORT_SHORT_SIDE ? EXPORT_SHORT_SIDE / short : 1;
+  const even = (n) => Math.max(2, Math.round(n * scale / 2) * 2);
+  return { W: even(w), H: even(h) };
+}
+
 // Step B — generate master.html: a HyperFrames composition gluing cut.mp4
 // + AI motion iframes + caption/headline/broll overlays + audio.
-function buildMasterHtml({ projectId, totalSec, videoInfo, motionsPlan, brollsPlan, captions, headlines, headlineStyle, baseUrl, audioTracks, fontId, customFonts, captionStyle, hookStyle = 1, headlineYPosition = 0, headlineXPosition = 0, headlineScale = 1, icons = [], noHook = false, allSplit = false, logoUrl = null, logoPosition = "top-left", colorSettings = null, effectsSettings = null, backgroundOverlay = null, hook5 = null, hook6 = null, splitDropPct = 0.25, topMotion = null }) {
-  const W = videoInfo.width || 1080;
-  const H = videoInfo.height || 1920;
+function buildMasterHtml({ projectId, totalSec, videoInfo, motionsPlan, brollsPlan, captions, headlines, headlineStyle, baseUrl, audioTracks, fontId, customFonts, captionStyle, hookStyle = 1, headlineYPosition = 0, headlineXPosition = 0, headlineScale = 1, icons = [], noHook = false, allSplit = false, logoUrl = null, logoPosition = "top-left", colorSettings = null, effectsSettings = null, backgroundOverlay = null, hook5 = null, hook6 = null, splitDropPct = 0.25, topMotion = null, captionTickTimes = [], captionTick = false, captionBlend = "" }) {
+  // لوحة الرسم = أبعاد التصدير الثابتة (Full HD)، لا أبعاد المصدر.
+  // كل الطبقات نسبية (% وcqh) فالتغيير آمن ولا يزيح شيئاً.
+  const { W, H } = exportDims(videoInfo.width, videoInfo.height);
   // Resolve user-selected font. Custom uploaded fonts win over built-in
   // Google Fonts: when the user has uploaded a font it should be the one
   // applied to caption + headline everywhere.
@@ -177,7 +226,26 @@ function buildMasterHtml({ projectId, totalSec, videoInfo, motionsPlan, brollsPl
   const motionBlocks = motionsPlan
     .filter(m => m.htmlPath)
     .map((m, i) => {
-      let src = `${baseUrl}/api/video?id=${projectId}&type=file&filename=${encodeURIComponent(m.htmlPath)}`;
+      // ───── مسار الموشن المدموج مسبقاً ─────
+      // القوالب ذات الفيديو المدموج (circle-reveal-split) لا يمكن رندرها داخل
+      // iframe بدقّة: مسار فكّ الإطارات إلى PNG في المحرّك يمسح المستند الأعلى
+      // فقط، فالفيديو داخل الـiframe يظل على بحث حيّ بلا انتظار ⇒ إطارات سوداء
+      // متقطّعة. prebuild-motion-video يرندره مسبقاً إلى mp4 مسطّح (بتحميل
+      // القالب كمستند رئيسي بلا iframe) فيصير هنا لقطة فيديو عادية يديرها
+      // المحرّك بمسار الـPNG ⇒ إطارات مضمونة.
+      // البصمة تحرس الطزاجة: أي تعديل على نصوص الموشن يغيّرها فيُعاد البناء.
+      // وإن غاب الملف أو قدُمت بصمته ⇒ نرجع للـiframe (سلوك اليوم) بلا كسر شيء.
+      if (m.compositeFile && m.compositeSig && m.compositeSig === motionSignature(m, m.startSec, m.endSec)) {
+        const dur = Number(m.compositeDur) || (m.endSec - m.startSec);
+        const csrc = `${baseUrl}/api/video?id=${projectId}&type=file&filename=${encodeURIComponent(m.compositeFile)}&v=${encodeURIComponent(m.compositeSig)}`;
+        return `<video id="motion-${i}" class="clip" data-start="${m.startSec.toFixed(3)}" data-duration="${dur.toFixed(3)}" data-track-index="2" data-volume="0" muted playsinline src="${csrc}" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:30;pointer-events:none;"></video>`;
+      }
+      // كاسر الكاش (v=): /api/video يرد بـ`Cache-Control: public, max-age=3600`،
+      // فبدونه يحمّل متصفح الرندر نسخة HTML قديمة من الكاش بعد أي تعديل على
+      // الموشن (تحرير كلمة، إعادة بناء) — فيخرج الفيديو بمحتوى/توقيت غير الذي
+      // في المعاينة. المعاينة تستعمل نفس المفتاح (htmlGeneratedAt) في
+      // HyperframesMotionOverlay، وكان الرندر وحده بلا كاسر ⇒ المعاينة != الرندر.
+      let src = `${baseUrl}/api/video?id=${projectId}&type=file&filename=${encodeURIComponent(m.htmlPath)}&v=${m.htmlGeneratedAt || 0}`;
       // Stage B (sceneVideo, e.g. circle-reveal-split): feed the embedded speaker
       // video the rendered cut.mp4 + the output time aligned to this motion's
       // start, and exact=1 so the shim seeks it frame-accurately during render.
@@ -212,16 +280,26 @@ function buildMasterHtml({ projectId, totalSec, videoInfo, motionsPlan, brollsPl
   // فريم-بفريم كـ clips من الدرجة الأولى — بدل <video autoplay loop> داخل
   // div مؤقّت (مخالف لقواعد HF، وكان يجعل لقطات الرندر تختلف عن المعاينة).
   const FADE_SEC = 0.18;
-  const brollLayerBlock = (brollsPlan || []).some((b) => b.m?.filename)
+  const hasBrollMedia = (brollsPlan || []).some((b) => b.m?.filename);
+  const brollLayerBlock = hasBrollMedia
     ? `<div id="broll-layer-host" data-composition-id="broll-layer" data-composition-src="broll-layer.html" data-start="0" data-duration="${totalSec.toFixed(3)}" data-track-index="1" style="position:absolute;inset:0;z-index:20;"></div>`
+    : "";
+  // ومضات الترانزيشن في **تركيبة مستقلة** فوق البي رول، والدمج على هذا المضيف
+  // نفسه لا على الفيديو داخله: mix-blend-mode لا يتجاوز سياق التكديس، فوضعُه
+  // داخل broll-layer (z-index:20) كان يجعل أسود الومضة يُرسم صلباً فوق المشهد
+  // بدل أن يختفي. نفس علّة الـiframe في المعاينة — وأُصلحت في الجهتين معاً.
+  const transLayerBlock = hasBrollMedia
+    // data-track-index=10 (لا 1): المضيفان لا يتشاركان رقم مسار — رقم واحد
+    // لتركيبتين يجعل المحرك يخلط بينهما عند الجدولة.
+    ? `<div id="trans-layer-host" data-composition-id="trans-layer" data-composition-src="trans-layer.html" data-start="0" data-duration="${totalSec.toFixed(3)}" data-track-index="10" style="position:absolute;inset:0;z-index:21;mix-blend-mode:${TRANSITION_BLEND};"></div>`
     : "";
   // صوت الترانزيشن يُمكسج من master (HF يدمج <audio> أعلى مستوى) — التوقيت من
   // نفس computeTransitionPlan الذي يرسم الومضات داخل الطبقة (مصدر واحد).
   const transitionsHtml = computeTransitionPlan(brollsPlan, totalSec)
     .filter((t) => t.kind === "video")
     .map((t) => [
-      `<audio data-start="${t.entryStart.toFixed(3)}" data-duration="${t.dur.toFixed(3)}" data-track-index="24" data-volume="0.7" src="${baseUrl}${t.file}"></audio>`,
-      `<audio data-start="${t.exitStart.toFixed(3)}" data-duration="${t.dur.toFixed(3)}" data-track-index="24" data-volume="0.7" src="${baseUrl}${t.file}"></audio>`,
+      `<audio data-start="${t.entryStart.toFixed(3)}" data-duration="${t.dur.toFixed(3)}" data-track-index="24" data-volume="${TRANSITION_VOLUME}" src="${baseUrl}${t.file}"></audio>`,
+      `<audio data-start="${t.exitStart.toFixed(3)}" data-duration="${t.dur.toFixed(3)}" data-track-index="24" data-volume="${TRANSITION_VOLUME}" src="${baseUrl}${t.file}"></audio>`,
     ].join("\n")).join("\n");
 
   // ───── User-uploaded audio tracks (sfx/music) ─────
@@ -246,18 +324,32 @@ function buildMasterHtml({ projectId, totalSec, videoInfo, motionsPlan, brollsPl
   // المحرك كـ sub-composition عبر data-composition-src. يبقى في master فقط:
   // هوك لوك ٣ (كلمات الشاشة السوداء)، الهوك المتراكم (لوك ٤)، critical
   // moments، الهدلاين، وأصوات hit (الصوت يُمكسج من master — مصدر توقيت واحد).
+  // الدمج على المضيف — mix-blend-mode لا يعبر حدود الـsub-composition.
+  const capBlendCss = (captionBlend && captionStyle !== "highlight" && captionStyle !== "netflix")
+    ? `mix-blend-mode:${captionBlend};` : "";
   const captionBlocks = [];
   const captionAnims = [];
   let capCounter = 0;
 
   const captionLayerBlock = (captions && captions.length)
-    ? `<div id="caption-layer-host" data-composition-id="caption-layer" data-composition-src="caption-layer.html" data-start="0" data-duration="${totalSec.toFixed(3)}" data-track-index="1" style="position:absolute;inset:0;z-index:24;"></div>`
+    ? `<div id="caption-layer-host" data-composition-id="caption-layer" data-composition-src="caption-layer.html" data-start="0" data-duration="${totalSec.toFixed(3)}" data-track-index="1" style="position:absolute;inset:0;z-index:24;${capBlendCss}"></div>`
     : "";
 
   // أصوات hit لكلمات الهوك (لوك 1/2) — التوقيت من نفس مصدر مرئيات الطبقة.
   computeHookHits({ captions, noHook, hookStyle, captionStyle }).forEach((t) => {
     captionBlocks.push(`<audio data-start="${t.toFixed(3)}" data-duration="0.30" data-track-index="24" data-volume="0.50" src="${sfxUrl("hit.wav", baseUrl)}"></audio>`);
   });
+
+  // تك الكابشن (خيار الإعدادات): الأوقات من buildCaptionParts نفسها — أي من
+  // نفس الحلقة التي رسمت الكلمة/السطر ⇒ الصوت مع الظهور تماماً، ومطابق للمعاينة.
+  {
+    // الصوت المختار من الإعدادات (٣ خيارات) لا الافتراضي الثابت.
+    const tickDef = captionTickDef(captionTick) || SFX_LIBRARY.captionTick;
+    const tickSrc = sfxUrl(tickDef.file, baseUrl);
+    (captionTickTimes || []).forEach((t) => {
+      captionBlocks.push(`<audio data-start="${t.toFixed(3)}" data-duration="${tickDef.duration}" data-track-index="25" data-volume="${tickDef.volume}" src="${tickSrc}"></audio>`);
+    });
+  }
 
   // هوك لوك ٣: كلمات وسط الشاشة + صوت لكل كلمة (أوفرلاي خاص — خارج الطبقة
   // الموحّدة، يُترك كما هو بقرار الخطة). أول ٧ كلمات فقط.
@@ -505,9 +597,16 @@ function buildMasterHtml({ projectId, totalSec, videoInfo, motionsPlan, brollsPl
   // ticks. Without this the HF screenshot capture sees the iframe frozen at
   // t=0 — every motion in the rendered video would just be a static first
   // frame instead of the animated composition the editor preview shows.
+  // الموشن المدموج مسبقاً صار <video> لا iframe ⇒ يُستبعد من جسر القيادة.
+  // نُبقي نفس الفهرس i (الفلترة بعد map) حتى تبقى المعرّفات مطابقة لـmotionBlocks.
   const motionDriverData = motionsPlan
     .filter(m => m.htmlPath)
-    .map((m, i) => ({ id: `motion-${i}-iframe`, start: m.startSec, dur: m.endSec - m.startSec, seekOffset: m.seekOffset || 0 }));
+    .map((m, i) => ({
+      id: `motion-${i}-iframe`, start: m.startSec, dur: m.endSec - m.startSec,
+      seekOffset: m.seekOffset || 0,
+      _composite: !!(m.compositeFile && m.compositeSig && m.compositeSig === motionSignature(m, m.startSec, m.endSec)),
+    }))
+    .filter(d => !d._composite);
   // الموشن العلوي المتواصل يُقاد بنفس الجسر — نافذته الفيديو كله.
   if (topMotion?.htmlPath) {
     motionDriverData.push({ id: "topmotion-iframe", start: 0, dur: totalSec, seekOffset: 0 });
@@ -604,6 +703,8 @@ ${effectsBlocks.join("\n")}
 
 ${brollLayerBlock}
 
+${transLayerBlock}
+
 ${topMotionBlock}
 
 ${captionLayerBlock}
@@ -623,6 +724,15 @@ ${(icons || []).map((ic, i) => {
     ? `https://api.iconify.design/${encodeURIComponent(ic.iconName)}.svg`
     : `https://api.iconify.design/${encodeURIComponent(ic.iconName)}.svg?color=%23${(ic.color || "#ffffff").replace(/^#/, "")}`;
   return `<img id="${id}" class="clip icon-anim" data-start="${(+ic.time).toFixed(3)}" data-duration="${(+ic.duration).toFixed(3)}" data-track-index="11" src="${src}" alt="" style="position:absolute;left:${(+ic.x).toFixed(2)}%;top:${(+ic.y).toFixed(2)}%;width:${(+ic.size).toFixed(0)}px;height:${(+ic.size).toFixed(0)}px;transform:translate(-50%,-50%);z-index:12;opacity:0;pointer-events:none;" />`;
+}).join("\n")}
+
+${/* ووش مع كل أيقونة — يبدأ قبل ظهورها بـICON_WHOOSH_LEAD. مشتقّ من icons.json
+     مباشرة (لا من audio_tracks) لأن الأيقونات تُعدَّل من عدة مواضع لا تعيد بناء
+     مسارات auto-sfx؛ الاشتقاق هنا يضمن أن الصوت يلاحق الأيقونة دائماً.
+     iconWhooshTimes = نفس الدالة التي تستعملها المعاينة ⇒ المعاينة == الرندر. */""}
+${iconWhooshTimes(icons).map((at) => {
+  const def = SFX_LIBRARY.motionWhoosh;
+  return `<audio data-start="${at.toFixed(3)}" data-duration="${def.duration}" data-track-index="26" data-volume="${def.volume}" src="${sfxUrl(def.file, baseUrl)}"></audio>`;
 }).join("\n")}
 
 ${headlineBlock}
@@ -709,13 +819,33 @@ export async function POST(request) {
       colorSettings = null,
       effectsSettings = null,
       backgroundOverlay = null,
+      captionTick = false,
+      captionYPosition = 0,
+      captionScale = 1,
+      captionBlend = "",
+      hlText = "#000000",
+      hlBg = "#ffffff",
     } = await request.json();
     if (!projectId) {
       return NextResponse.json({ error: "projectId مطلوب" }, { status: 400 });
     }
-    const projectDir = join(process.cwd(), "projects", projectId);
+    const projectDir = join(PROJECTS_ROOT, projectId);
     if (!existsSync(projectDir)) {
       return NextResponse.json({ error: "المشروع غير موجود" }, { status: 404 });
+    }
+
+    // تصدير جارٍ لنفس المشروع؟ لا تعِد بناء cut.mp4 / index.html فوقه — الرندر
+    // الشغّال يقرأ نفس الملفات، والكتابة عليها أثناء قراءته تُفسد الفيديو الناتج.
+    // ليست خطأً: نرجع نجاحاً والعميل يكمل متابعة progress.json كالمعتاد.
+    const inFlight = activeRender(projectId);
+    if (inFlight) {
+      return NextResponse.json({
+        success: true,
+        engine: "hyperframes",
+        alreadyRunning: true,
+        queued: inFlight.state === "queued",
+        queuePosition: inFlight.position,
+      });
     }
 
     // Resolve base URL from request — same trick we used to fix Remotion
@@ -726,7 +856,9 @@ export async function POST(request) {
 
     // Load project data
     const meta = JSON.parse(await readFile(join(projectDir, "meta.json"), "utf-8"));
-    const inputPath = meta.inputPath;
+    // نفس مصدر المعاينة بالضبط (زر تحسين الصوت) — وإلا سمع المستخدم شيئاً
+    // بالمعاينة وخرج غيره في الفيديو النهائي.
+    const inputPath = activeInputPath(projectDir, meta);
     const videoInfo = JSON.parse(await readFile(join(projectDir, "video_info.json"), "utf-8").catch(() => "{}")) || meta.videoInfo || {};
     const finalSegments = JSON.parse(await readFile(join(projectDir, "final_segments.json"), "utf-8"));
     const segments = (finalSegments?.segments || []).filter(s => (s.end || 0) > (s.start || 0));
@@ -749,17 +881,23 @@ export async function POST(request) {
 
     // ───── Step A: concatenate kept segments → cut.mp4 ─────
     await writeFile(progressPath, JSON.stringify({ progress: 10, status: "rendering", stage: "concat" }));
-    await concatSegments(projectDir, inputPath, segments, videoInfo);
+    // withBuildSlot: حدّ توازي لمرحلة ffmpeg. تعمل داخل الطلب نفسه (لا بالخلفية)
+    // فلا تدخل طابور الرندر؛ بلا حدّ كانت عشرون ضغطة «تصدير» تطلق عشرين ffmpeg معاً.
+    await withBuildSlot(() => concatSegments(projectDir, inputPath, segments, videoInfo));
 
     // ───── Step B: build motion + b-roll plan in output time ─────
     const totalSec = segments.reduce((sum, s) => sum + (s.end - s.start), 0);
     // Use the SAME overlay planner the editor preview + Remotion render
     // use, so render windows are identical across all three rendering paths.
-    const fps = videoInfo.fps || 30;
+    // ⚠️ fps تخطيط الأوفرلي لازم يطابق المعاينة حرفياً — VideoPlayer يمرّر
+    // `project.videoInfo.fps || 30`. لو مرّرنا fps التصدير هنا لاختلف تقريب
+    // الإطارات بين الجهتين وانكسرت قاعدة «المعاينة == الرندر». التصدير بـ30
+    // يخصّ **ترميز** المخرَج فقط (exportFps)، لا حساب التوقيت.
+    const planFps = videoInfo.fps || 30;
     // النمط split-broll: السبلت يغطّي كامل مدة كل مقطع (من المصدر computeOverlayPlan)
     // فتتلاصق وتغطّي الفيديو — والمتحدث يبقى ثابتاً (قاعدة السلاسل بالأسفل).
     const allSplit = meta.mode === "split-broll";
-    const plan = computeOverlayPlan({ motionCodes, segments, fps, allSplit });
+    const plan = computeOverlayPlan({ motionCodes, segments, fps: planFps, allSplit });
     const motionsPlan = plan.motions
       .filter(p => p.m?.type === "motion")
       .map(p => ({ ...p.m, startSec: p.startSec, endSec: p.endSec }));
@@ -799,6 +937,20 @@ export async function POST(request) {
       : meta.hookEnabled === false ? false
       : !!(headlines && headlines[0]);
     const noHook = isOverlayMode && !hookOn;
+    // طبقة الكابشن تُبنى **مرة واحدة هنا**: الـmaster يحتاج أوقات تك الكابشن
+    // (كـ<audio>)، وملف caption-layer.html يحتاج نفس الـparts للمرئيات. بناؤها
+    // مرتين كان سيفتح باب انحراف الصوت عن الصورة — والمصدر لازم يبقى واحداً.
+    const capCustomFont = (customFonts || []).find((f) => f.id === fontId);
+    const capFontFamily = capCustomFont
+      ? `'${capCustomFont.name.replace(/'/g, "")}', 'IBM Plex Sans Arabic', Arial, sans-serif`
+      : getFontFamily(fontId || DEFAULT_FONT_ID);
+    const capParts = buildCaptionParts({
+      // planFps لا fps التصدير — توقيت الكابشن لازم يطابق المعاينة حرفياً
+      // (قاعدة caption parity)، والتصدير بـ30 يخصّ الترميز فقط.
+      captions, motionCodes, segments, fps: planFps,
+      captionStyle, hookStyle, noHook, fontFamily: capFontFamily,
+      captionTick, captionY: captionYPosition, captionScale, captionBlend, hlText, hlBg,
+    });
     const html = buildMasterHtml({
       projectId, totalSec, videoInfo, motionsPlan, brollsPlan,
       captions, headlines, headlineStyle, baseUrl, audioTracks,
@@ -810,10 +962,22 @@ export async function POST(request) {
       hook6: meta.hook6 || null,
       splitDropPct: meta.splitDropPct,
       topMotion,
+      captionTickTimes: capParts.tickTimes,
+      captionBlend,
     });
     // إلحاق توكن الرندر بكل روابط /api/video — Puppeteer بلا كوكي جلسة،
     // والتوكن مربوط بهذا المشروع فقط (انظر middleware).
-    const withRt = (s) => s.split("/api/video?").join(`/api/video?rt=${renderToken(projectId)}&`);
+    //
+    // حالتان: (١) الروابط المباشرة `/api/video?…` — لموشن/بيرول/كابشن.
+    // (٢) الروابط **المُرمّزة** داخل قيمة معلمة أخرى `%2Fapi%2Fvideo%3F…` —
+    // وأهمها embedSrc (فيديو المتحدث cut.mp4 داخل circle-reveal-split). كانت
+    // الحالة (٢) تفوت `withRt` القديم (يبحث عن `/api/video?` الحرفي فقط) فيخرج
+    // الفيديو المدموج بلا توكن ⇒ الـmiddleware يرفضه ⇒ الدائرة فارغة والمشهد
+    // أسود في الرندر بينما المعاينة سليمة. نعالج الشكلين معاً.
+    const rt = renderToken(projectId);
+    const withRt = (s) => s
+      .split("/api/video?").join(`/api/video?rt=${rt}&`)
+      .split("%2Fapi%2Fvideo%3F").join(`%2Fapi%2Fvideo%3Frt%3D${rt}%26`);
     await writeFile(indexPath, withRt(html), "utf-8");
     // طبقة البي رول الموحّدة — نفس buildLayerParts الذي يخدم معاينة المحرر،
     // بصيغة sub-composition يحمّلها master عبر data-composition-src.
@@ -823,18 +987,19 @@ export async function POST(request) {
       W: videoInfo.width || 1080, H: videoInfo.height || 1920,
       gsapSrc: `${baseUrl}/motion/hyperframes/lib/gsap.min.js`,
     })), "utf-8");
+    // طبقة الومضات المستقلة — نفس buildTransitionParts الذي تعرضه المعاينة
+    // (‎?layer=trans‎)، والدمج يُطبَّق على مضيفها في master لا على الفيديو داخلها.
+    await writeFile(join(hfDir, "trans-layer.html"), withRt(buildSubCompositionHtml({
+      parts: buildTransitionParts({ brolls: brollsPlan, totalSec, mediaBase: baseUrl }),
+      totalSec, compositionId: "trans-layer",
+      W: videoInfo.width || 1080, H: videoInfo.height || 1920,
+      gsapSrc: `${baseUrl}/motion/hyperframes/lib/gsap.min.js`,
+    })), "utf-8");
     // بند ١: طبقة الكابشن الموحّدة — نفس buildCaptionParts الذي يخدم معاينة
     // المحرر (/api/project/caption-layer)، بصيغة sub-composition بوحدات cqh
     // على مسرح W×H (container-type:size على جذرها).
     {
-      const customFont = (customFonts || []).find((f) => f.id === fontId);
-      const capFontFamily = customFont
-        ? `'${customFont.name.replace(/'/g, "")}', 'IBM Plex Sans Arabic', Arial, sans-serif`
-        : getFontFamily(fontId || DEFAULT_FONT_ID);
-      const capParts = buildCaptionParts({
-        captions, motionCodes, segments, fps,
-        captionStyle, hookStyle, noHook, fontFamily: capFontFamily,
-      });
+      // capParts مبنيّة أعلاه (مصدر واحد يخدم الـ<audio> بالـmaster والمرئيات هنا).
       await writeFile(join(hfDir, "caption-layer.html"), withRt(buildCaptionSubCompositionHtml({
         parts: capParts, totalSec,
         W: videoInfo.width || 1080, H: videoInfo.height || 1920,
@@ -870,7 +1035,11 @@ export async function POST(request) {
       `export PATH="${ffmpegStaticDir}:${ffprobeBin}:/usr/local/bin:/opt/homebrew/bin:$PATH"`,
       `cd "${hfDir}"`,
       `echo '{"progress":15,"status":"rendering","stage":"hyperframes"}' > "${progressPath}"`,
-      `npx --yes hyperframes@0.5.3 render --output "${outputPath}" --fps ${fps} > "${logPath}" 2>&1`,
+      // --workers: عمّال كروم متوازية داخل هذا التصدير. الافتراضي "auto" كان
+      // يعطي ١٢.٥ فريم/ث؛ ‎-w 8‎ أعطى ١٦.٧ فريم/ث في قياس فعلي (‎+٣٤٪‎).
+      // القيمة تأتي من src/lib/render-queue.js (مقيّدة بعدد النوى، وقابلة
+      // للضبط بـ RENDER_WORKERS) حتى تبقى متّسقة مع حدّ التوازي.
+      `npx --yes hyperframes@0.5.3 render --output "${outputPath}" --fps ${exportFps(videoInfo.fps)} --workers ${RENDER_WORKERS} > "${logPath}" 2>&1`,
       // Real-success test: file exists AND its mtime is newer than the
       // pre-render stamp. The old Remotion final_output.mp4 lying around
       // would otherwise mask a HyperFrames failure.
@@ -887,7 +1056,29 @@ export async function POST(request) {
       `fi`,
     ].join("\n");
     await writeFile(scriptPath, renderScript);
-    exec(`nohup bash "${scriptPath}" > /dev/null 2>&1 &`);
+
+    // ───── الطابور: لا تشغّل رندراً جديداً إن كان الخادم مشغولاً ─────
+    // الرندر (كروم بلا واجهة) ≈ ٨٠–٨٥٪ من حمل المعالج. بلا هذا الحدّ كانت كل
+    // ضغطة «تصدير» تطلقه فوراً ⇒ عشرون طلباً معاً = نفاد الرام وانهيار الخادم.
+    // الطابور داخل العملية الآن؛ استبداله بـ Redis/BullMQ لاحقاً يمسّ
+    // src/lib/render-queue.js وحده (بروتوكول progress.json لا يتغيّر).
+    const { position } = enqueueRender({
+      projectId,
+      // إشعار المستخدم بترتيبه — يتحدّث تلقائياً كلما تحرّك الطابور.
+      onQueued: (pos) => {
+        writeFile(progressPath, JSON.stringify({
+          progress: 12, status: "queued", position: pos, engine: "hyperframes",
+        })).catch(() => {});
+      },
+      // spawn منفصل (detached) مثل nohup السابق تماماً: يبقى حياً لو أُعيد
+      // تشغيل الخادم. الفرق أننا ننتظر خروجه لنحرّر المكان لمن بعده.
+      run: () => new Promise((resolve) => {
+        const child = spawn("bash", [scriptPath], { detached: true, stdio: "ignore", env: ENV });
+        child.on("error", (e) => { console.error("[render] spawn failed:", e?.message || e); resolve(); });
+        child.on("exit", () => resolve());
+        child.unref();
+      }),
+    });
 
     return NextResponse.json({
       success: true,
@@ -899,6 +1090,8 @@ export async function POST(request) {
       audioTrackCount: audioTracks.length,
       captionLines: captions.length,
       headline: !!headlines?.[0],
+      queued: position > 0,
+      queuePosition: position,
     });
   } catch (err) {
     return NextResponse.json({ error: err?.message || String(err) }, { status: 500 });

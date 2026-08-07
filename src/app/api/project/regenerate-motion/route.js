@@ -1,4 +1,7 @@
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { NextResponse } from "next/server";
+import { serverError } from "@/lib/api-error";
+import { chargeOrDeny, refundQuiet } from "@/lib/charge-server";
 import { readFile } from "fs/promises";
 import { join } from "path";
 import { existsSync } from "fs";
@@ -16,8 +19,12 @@ export async function POST(request) {
     if (!projectId || motionIndex === undefined) {
       return NextResponse.json({ error: "projectId و motionIndex مطلوبين" }, { status: 400 });
     }
+    // خصم الكردت على السيرفر — حيث تُصرف التكلفة فعلاً (الاستدعاء
+    // الداخلي والأدمن معفيان). بدونه يكفي استدعاء المسار مباشرة للتنفيذ مجاناً.
+    const denied = chargeOrDeny(request, "motionAI", String(projectId));
+    if (denied) return denied;
 
-    const projectDir = join(process.cwd(), "projects", projectId);
+    const projectDir = join(PROJECTS_ROOT, projectId);
     const motionPath = join(projectDir, "motion_codes.json");
     if (!existsSync(motionPath)) {
       return NextResponse.json({ error: "ملف الموشن غير موجود" }, { status: 404 });
@@ -132,7 +139,9 @@ export async function POST(request) {
       enriched: !!aiEnrichment,
     });
   } catch (err) {
+    // العملية فشلت قبل ما تسلّم شيئاً — نرجّع الكردت (ما نحاسب على فشل عندنا).
+    refundQuiet(request, "motionAI", typeof projectId !== "undefined" ? String(projectId) : null);
     console.error("Regenerate motion error:", err);
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return serverError("project/regenerate-motion", err);
   }
 }

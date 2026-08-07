@@ -1,10 +1,17 @@
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { NextResponse } from "next/server";
+import { serverError } from "@/lib/api-error";
+import { denyIfNotOwner } from "@/lib/ownership";
 import { writeFile, readFile, mkdir, readdir, unlink } from "fs/promises";
 import { join } from "path";
 import { existsSync } from "fs";
 import { exec as execCb } from "child_process";
 import { promisify } from "util";
-import ffmpegStatic from "ffmpeg-static";
+
+// ⚠️ ممنوع `import ffmpegStatic from "ffmpeg-static"` — Next يبندل الحزمة
+// فيصير المسار `/ROOT/node_modules/...` وينفجر ENOENT وقت التشغيل
+// (مطبّ موثّق في ARCHITECTURE §12 بند ٨). نبنيه من process.cwd().
+const FFMPEG_BIN = join(process.cwd(), "node_modules", "ffmpeg-static", "ffmpeg");
 
 const exec = promisify(execCb);
 const runCmd = (cmd) => exec(cmd, { maxBuffer: 50 * 1024 * 1024 });
@@ -19,8 +26,10 @@ export const maxDuration = 60;
 //     AI-fetched clips and can be reasoned about independently.
 
 const MAX_USER_BROLLS = 10;
-const MAX_CLIP_SEC = 8.0;
-const MAX_FILE_BYTES = 50 * 1024 * 1024; // 50MB hard cap
+// لقطات المنتج عادةً أطول من ٨s؛ والوضع يستعمل ~2.5s منها فقط، فطول المصدر لا يضر.
+// نرفع الحدّ ليتقبّل لقطات المستخدم بدل رفضها بصمت (شكوى المستخدم: لقطاته اترفضت).
+const MAX_CLIP_SEC = 60.0;
+const MAX_FILE_BYTES = 200 * 1024 * 1024; // 200MB
 
 // Duration probe — ffmpeg-static ships ffmpeg but NOT ffprobe, which is why
 // the first version of this endpoint was rejecting every upload. We now:
@@ -40,7 +49,7 @@ async function probeDurationViaFfprobe(filePath) {
 }
 
 async function probeDurationViaFfmpeg(filePath) {
-  const bin = ffmpegStatic || "ffmpeg";
+  const bin = FFMPEG_BIN;
   try {
     // ffmpeg exits non-zero when given no output, but still prints the duration
     // to stderr. We catch the throw and inspect the stderr on the error object.
@@ -77,8 +86,11 @@ export async function POST(request) {
     if (!projectId || !file) {
       return NextResponse.json({ error: "projectId و file مطلوبين" }, { status: 400 });
     }
+    // multipart لا تمرّ ببوابة الملكية بالـmiddleware (تقرأ JSON فقط) — نفحص هنا.
+    const denied = await denyIfNotOwner(NextResponse, request, String(projectId));
+    if (denied) return denied;
 
-    const projectDir = join(process.cwd(), "projects", projectId);
+    const projectDir = join(PROJECTS_ROOT, projectId);
     if (!existsSync(projectDir)) {
       return NextResponse.json({ error: "المشروع غير موجود" }, { status: 404 });
     }
@@ -152,7 +164,7 @@ export async function POST(request) {
     });
   } catch (err) {
     console.error("upload-user-broll error:", err);
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return serverError("project/upload-user-broll", err);
   }
 }
 
@@ -166,7 +178,7 @@ export async function DELETE(request) {
       return NextResponse.json({ error: "projectId و clipId مطلوبين" }, { status: 400 });
     }
 
-    const projectDir = join(process.cwd(), "projects", projectId);
+    const projectDir = join(PROJECTS_ROOT, projectId);
     const metaPath = join(projectDir, "meta.json");
     let meta = {};
     try { meta = JSON.parse(await readFile(metaPath, "utf-8")); } catch {}
@@ -198,7 +210,7 @@ export async function DELETE(request) {
 
     return NextResponse.json({ success: true });
   } catch (err) {
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return serverError("project/upload-user-broll", err);
   }
 }
 
@@ -209,13 +221,13 @@ export async function GET(request) {
     const projectId = searchParams.get("projectId");
     if (!projectId) return NextResponse.json({ error: "projectId مطلوب" }, { status: 400 });
 
-    const projectDir = join(process.cwd(), "projects", projectId);
+    const projectDir = join(PROJECTS_ROOT, projectId);
     const metaPath = join(projectDir, "meta.json");
     let meta = {};
     try { meta = JSON.parse(await readFile(metaPath, "utf-8")); } catch {}
     const list = Array.isArray(meta.userBrolls) ? meta.userBrolls : [];
     return NextResponse.json({ userBrolls: list, max: MAX_USER_BROLLS });
   } catch (err) {
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return serverError("project/upload-user-broll", err);
   }
 }

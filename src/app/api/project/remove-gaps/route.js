@@ -8,6 +8,7 @@
 // النص لكل قطعة يُعاد حسابه من speech_blocks (الكلمات داخل نطاق القطعة) حتى
 // يبقى التفريغ في الشريط الجانبي منطقياً.
 
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { NextResponse } from "next/server";
 import { existsSync } from "fs";
 import { readFile } from "fs/promises";
@@ -77,7 +78,7 @@ export async function POST(request) {
     if (!projectId) {
       return NextResponse.json({ error: "projectId مطلوب" }, { status: 400 });
     }
-    const projectDir = join(process.cwd(), "projects", String(projectId));
+    const projectDir = join(PROJECTS_ROOT, String(projectId));
     if (!existsSync(projectDir)) {
       return NextResponse.json({ error: "المشروع غير موجود" }, { status: 404 });
     }

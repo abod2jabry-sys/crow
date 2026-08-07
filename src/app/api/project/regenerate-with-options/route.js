@@ -16,7 +16,9 @@
 // Per-user rule: "مو شرط يتم استعمال كل اللقطات يلي بالمعرض المهم اختيار
 // اللقطات المعبره". We score every match and drop the weak ones.
 
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { NextResponse } from "next/server";
+import { chargeOrDeny, refundQuiet } from "@/lib/charge-server";
 import { readFile, writeFile, rename } from "fs/promises";
 import { join } from "path";
 import { existsSync } from "fs";
@@ -226,8 +228,12 @@ export async function POST(request) {
     const body = await request.json();
     const { projectId, useGallery = true, useMotion = true, useInternet = true, wipeAll = false } = body;
     if (!projectId) return NextResponse.json({ error: "projectId مطلوب" }, { status: 400 });
-    const projectDir = join(process.cwd(), "projects", projectId);
+    const projectDir = join(PROJECTS_ROOT, projectId);
     if (!existsSync(projectDir)) return NextResponse.json({ error: "المشروع غير موجود" }, { status: 404 });
+
+    // إعادة التوزيع الشاملة = عدة استدعاءات AI + جلب لقطات — تُخصم على السيرفر.
+    const denied = chargeOrDeny(request, "recut", String(projectId));
+    if (denied) return denied;
 
     const captions = JSON.parse(await readFile(join(projectDir, "captions.json"), "utf-8").catch(() => "[]"));
     const finalSegments = JSON.parse(await readFile(join(projectDir, "final_segments.json"), "utf-8").catch(() => "{}"));
@@ -522,6 +528,8 @@ export async function POST(request) {
       droppedByPlanner: plan.dropped.length,
     });
   } catch (err) {
+    // العملية فشلت قبل ما تسلّم شيئاً — نرجّع الكردت (ما نحاسب على فشل عندنا).
+    refundQuiet(request, "recut", typeof projectId !== "undefined" ? String(projectId) : null);
     console.error("[regenerate-with-options] error:", err);
     return NextResponse.json({ error: err?.message || String(err) }, { status: 500 });
   }

@@ -1,4 +1,7 @@
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { NextResponse } from "next/server";
+import { serverError } from "@/lib/api-error";
+import { chargeOrDeny, refundQuiet } from "@/lib/charge-server";
 import { readFile } from "fs/promises";
 import { join } from "path";
 import { fetchPexelsBroll, translateToEnglish } from "../../process/ai-helpers";
@@ -11,14 +14,14 @@ export async function POST(request) {
     if (!projectId || motionIndex === undefined || !newKeywords) {
       return NextResponse.json({ error: "Missing projectId, motionIndex, or newKeywords" }, { status: 400 });
     }
-
-    const projectDir = join(process.cwd(), "projects", projectId);
+    const projectDir = join(PROJECTS_ROOT, projectId);
     // قراءة آمنة: ملف تالف/مفقود يرجع خطأ مفهوم بدل انهيار 500 خام.
     let motionCodes;
     try {
       motionCodes = JSON.parse(await readFile(join(projectDir, "motion_codes.json"), "utf-8"));
     } catch (e) {
-      return NextResponse.json({ error: "تعذّر قراءة motion_codes.json: " + e.message }, { status: 500 });
+      console.error("[replace-broll] motion_codes.json:", e?.message || e);
+      return NextResponse.json({ error: "المشروع مو جاهز للاستبدال — افتحه بالمحرّر أول." }, { status: 409 });
     }
 
     // بند ٢: الاستبدال يشمل لقطات السبلت أيضاً (مو البي رول الكامل فقط).
@@ -26,6 +29,11 @@ export async function POST(request) {
     if (motionIndex >= motionCodes.length || (targetType !== "broll" && targetType !== "split")) {
       return NextResponse.json({ error: "Invalid motion index or not a broll/split type" }, { status: 400 });
     }
+
+    // الخصم **بعد** التحقق من أن الطلب قابل للتنفيذ — ما نحاسب على طلب مرفوض.
+    // (الاستدعاء الداخلي والأدمن معفيان.)
+    const denied = chargeOrDeny(request, "brollPexels", String(projectId));
+    if (denied) return denied;
 
     // Fetch the caption text for this slot so the Vision verifier knows what the
     // clip is supposed to illustrate (drives the relevance score inside fetchPexelsBroll).
@@ -81,7 +89,9 @@ export async function POST(request) {
       thumbnail: result.thumbnail,
     });
   } catch (err) {
+    // العملية فشلت قبل ما تسلّم شيئاً — نرجّع الكردت (ما نحاسب على فشل عندنا).
+    refundQuiet(request, "brollPexels", typeof projectId !== "undefined" ? String(projectId) : null);
     console.error("Replace broll error:", err);
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return serverError("project/replace-broll", err);
   }
 }

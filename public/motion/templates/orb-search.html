@@ -1,0 +1,132 @@
+<template id="orb-search-template">
+  <div data-composition-id="orb-search" data-width="1080" data-height="1920">
+    <!--
+      Orb Search — موشن جرافيك ملء الشاشة (بلا فيديو): أورب بوجه + شريط بحث،
+      الكلمة تُكتب عربي يمين→يسار. خلفية غامقة دافئة. النص قابل للتعديل (words).
+    -->
+    <style>
+      @font-face {
+        font-family: 'CairoOrb';
+        font-style: normal; font-weight: 800; font-display: block;
+        src: url("assets/Cairo-800-arabic.woff2") format('woff2');
+      }
+      [data-composition-id="orb-search"] {
+        position: absolute; inset: 0; width: 1080px; height: 1920px; overflow: hidden;
+        /* شفّاف: أول ثانية تظهر أيقونة البحث فوق المقطع الأصلي بلا خلفية،
+           وبعدها تظهر الخلفية (#bg) مع الوجه. */
+        background: transparent; font-family: 'CairoOrb', sans-serif;
+      }
+      [data-composition-id="orb-search"] #bg {
+        position: absolute; inset: 0; opacity: 0;
+        background:
+          radial-gradient(760px 560px at 50% 38%, rgba(255,150,70,0.24), rgba(255,150,70,0) 60%),
+          radial-gradient(1200px 1200px at 50% 36%, rgba(70,46,32,0.55), rgba(20,15,12,0) 72%),
+          linear-gradient(180deg, #1c1612 0%, #140f0c 55%, #0e0b09 100%);
+      }
+      [data-composition-id="orb-search"] #stage { position: absolute; inset: 0; }
+      [data-composition-id="orb-search"] #orb {
+        position: absolute; left: 380px; top: 560px; width: 320px; height: 320px;
+        border-radius: 50%; opacity: 0;
+        background:
+          radial-gradient(128px 106px at 50% 26%, rgba(255,255,255,0.14), rgba(255,255,255,0) 60%),
+          radial-gradient(212px 148px at 50% 116%, #ffae5e, #d65f1c 34%, rgba(214,95,28,0) 64%),
+          radial-gradient(circle at 50% 42%, #241a15, #0b0807 72%);
+        box-shadow: 0 40px 120px rgba(255,120,40,0.24),
+                    inset 0 -24px 48px rgba(255,150,70,0.30),
+                    inset 0 14px 30px rgba(255,255,255,0.05);
+      }
+      [data-composition-id="orb-search"] .eye {
+        position: absolute; top: 124px; width: 22px; height: 22px;
+        border-radius: 50%; background: #fff; box-shadow: 0 0 10px rgba(255,255,255,0.6);
+        transform-origin: center center;
+      }
+      [data-composition-id="orb-search"] #eyeL { left: 118px; }
+      [data-composition-id="orb-search"] #eyeR { left: 180px; }
+      [data-composition-id="orb-search"] #smile { position: absolute; top: 166px; left: 125px; width: 70px; height: 34px; }
+      [data-composition-id="orb-search"] #bar { position: absolute; left: 180px; top: 962px; width: 720px; height: 96px; }
+      [data-composition-id="orb-search"] #pill {
+        position: absolute; right: 0; top: 0; height: 96px; width: 0;
+        border-radius: 48px; opacity: 0;
+        border: 1.5px solid rgba(255,255,255,0.22);
+        background: rgba(255,255,255,0.05);
+        box-shadow: 0 10px 40px rgba(0,0,0,0.5), inset 0 1px 0 rgba(255,255,255,0.05);
+      }
+      [data-composition-id="orb-search"] #qline {
+        position: absolute; right: 104px; left: 40px; top: 0; height: 96px;
+        display: flex; align-items: center; justify-content: flex-start; direction: rtl;
+        overflow: hidden;
+      }
+      [data-composition-id="orb-search"] #qtext {
+        display: inline-block; white-space: nowrap; direction: rtl;
+        font-size: 30px; font-weight: 800; color: #ededf0; line-height: 1;
+        clip-path: inset(0 0 0 100%);
+      }
+      [data-composition-id="orb-search"] #qcircle {
+        position: absolute; right: 6px; top: 6px; width: 84px; height: 84px;
+        border-radius: 50%;
+        background:
+          radial-gradient(60px 44px at 50% 116%, #ffae5e, #d65f1c 40%, rgba(214,95,28,0) 70%),
+          radial-gradient(circle at 50% 40%, #2a1f18, #0b0807 75%);
+        box-shadow: 0 12px 30px rgba(255,120,40,0.25), inset 0 -6px 14px rgba(255,150,70,0.3);
+        display: flex; align-items: center; justify-content: center;
+      }
+    </style>
+
+    <div id="bg" class="clip" data-start="0" data-duration="3.5" data-track-index="0"></div>
+
+    <div id="stage" class="clip" data-start="0" data-duration="3.5" data-track-index="1">
+      <div id="orb">
+        <div id="eyeL" class="eye"></div>
+        <div id="eyeR" class="eye"></div>
+        <svg id="smile" viewBox="0 0 44 22" fill="none">
+          <path d="M3 4 Q22 24 41 4" stroke="#fff" stroke-width="3.2" stroke-linecap="round" />
+        </svg>
+      </div>
+      <div id="bar">
+        <div id="pill"></div>
+        <div id="qline"><span id="qtext">ابحث عن قوالب موشن جرافيك</span></div>
+        <div id="qcircle">
+          <svg width="40" height="40" viewBox="0 0 24 24" fill="none">
+            <circle cx="10.5" cy="10.5" r="7" stroke="#ffd9b0" stroke-width="2.2" />
+            <line x1="16" y1="16" x2="21" y2="21" stroke="#ffd9b0" stroke-width="2.2" stroke-linecap="round" />
+          </svg>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      window.__timelines = window.__timelines || {};
+      (function () {
+        const tl = gsap.timeline({ paused: true });
+        const root = '[data-composition-id="orb-search"]';
+        const $ = (s) => document.querySelector(root + ' ' + s);
+        const chars = $('#qtext').textContent.replace(/\s+/g, '').length || 1;
+
+        gsap.set(root + ' #qcircle', { y: 1120 });
+        gsap.set(root + ' #pill', { width: 0, opacity: 0 });
+        gsap.set(root + ' #qtext', { clipPath: 'inset(0 0 0 100%)' });
+        gsap.set(root + ' #bg', { opacity: 0 });
+        gsap.set(root + ' #orb', { opacity: 0, scale: 0.7, transformOrigin: '50% 50%' });
+        gsap.set(root + ' #stage', { transformOrigin: '50% 50%' });
+
+        // كل الحركات سريع→بطيء سلسة (power2.out).
+        tl.to(root + ' #qcircle', { y: 0, duration: 0.75, ease: 'power2.out' }, 0);
+        tl.set(root + ' #pill', { opacity: 1 }, 0.62);
+        tl.to(root + ' #pill', { width: 720, duration: 0.6, ease: 'power2.out' }, 0.62);
+        tl.to(root + ' #bg', { opacity: 1, duration: 0.9, ease: 'power2.out' }, 1.0);
+        tl.to(root + ' #orb', { opacity: 1, scale: 1, duration: 0.7, ease: 'power2.out' }, 1.05);
+        tl.fromTo(root + ' #qtext',
+          { clipPath: 'inset(0 0 0 100%)' },
+          { clipPath: 'inset(0 0 0 0%)', duration: 1.5, ease: 'steps(' + chars + ')' }, 1.5);
+
+        tl.to(root + ' #stage', { y: -14, duration: 1.55, ease: 'sine.inOut', yoyo: true, repeat: 1 }, 0.4);
+        [2.2, 3.0].forEach((t) => {
+          tl.to(root + ' .eye', { scaleY: 0.12, duration: 0.06, ease: 'power1.in' }, t)
+            .to(root + ' .eye', { scaleY: 1, duration: 0.09, ease: 'power1.out' }, t + 0.06);
+        });
+
+        window.__timelines["orb-search"] = tl;
+      })();
+    </script>
+  </div>
+</template>

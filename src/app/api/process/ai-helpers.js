@@ -1,8 +1,9 @@
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { join } from "path";
 import { writeFile, readFile } from "fs/promises";
 import { createWriteStream } from "fs";
 import { pipeline } from "stream/promises";
-import { claudeChat, claudeVision } from "@/lib/claude";
+import { claudeChat, claudeVision, lightModel } from "@/lib/claude";
 import { withProjectLock, writeJsonAtomic } from "@/lib/project-lock";
 
 // Thin back-compat wrapper. Migrated from OpenRouter → direct Anthropic in the
@@ -77,26 +78,9 @@ function extractJSON(text) {
 }
 
 // === Headline Suggestion (المرحلة 11) ===
-export async function suggestHeadline(projectId, segments) {
-  const apiKey = process.env.OPENROUTER_API_KEY;
-  const projectDir = join(process.cwd(), "projects", projectId);
-
-  if (!apiKey) return ["العنوان الأول", "العنوان الثاني", "العنوان الثالث"];
-
-  // Get first 15 seconds of text
-  let introText = "";
-  for (const seg of segments) {
-    if (seg.outputStart > 15) break;
-    introText += seg.text + " ";
-  }
-
-  const prompt = `أنت كاتب محتوى محترف لقنوات سوشل ميديا عربية (تيك توك / ريلز / يوتيوب شورتس). مهمتك: اكتب 3 هيدلاينات هوك قوية للفيديو، كل واحد يظهر في أول 6 ثواني ويوقف السكرول.
-
-## السياق
-نص أول 15 ثانية من الفيديو:
-"${introText.trim()}"
-
-## القواعد الإلزامية
+// قواعد الهدلاين — ثابت مشترك بين suggestHeadline (إعادة التوليد من المحرر)
+// وanalyzeContextAndHeadlines (البايبلاين، استدعاء مدموج). عدّل هنا فقط.
+const HEADLINE_RULES = `## القواعد الإلزامية
 1. **العامية الخليجية فقط** — ممنوع الفصحى. استخدم كلمات مثل: "وش / ليش / كذا / تبي / ودي / صار / يصير / محد / فيه / ما فيه / تكفى / لا تخلي / خلاص / صدق". لا تكتب: "إن / لكن / حيث / إذ / كما / بناءً".
 2. **الطول:** 3-6 كلمات للسطر الواحد. لو 5-8 كلمات → AI نفسه يحط \\n في النص ليصير سطرين متوازنين.
 3. **التركيب — اختر زاوية مختلفة لكل هيدلاين:**
@@ -122,11 +106,35 @@ export async function suggestHeadline(projectId, segments) {
 \`\`\`json
 ["تعرّف على أداة المونتاج", "أفضل طريقة لتحرير الفيديو", "كيفية صنع فيديو احترافي"]
 \`\`\`
-(فصحى + كلمات فضفاضة + بدون هوك)
+(فصحى + كلمات فضفاضة + بدون هوك)`;
+
+// نص أول ١٥ ثانية — مدخل الهدلاين المشترك.
+function firstSecondsText(segments, seconds = 15) {
+  let introText = "";
+  for (const seg of segments || []) {
+    if (seg.outputStart > seconds) break;
+    introText += seg.text + " ";
+  }
+  return introText.trim();
+}
+
+export async function suggestHeadline(projectId, segments) {
+  const projectDir = join(PROJECTS_ROOT, projectId);
+  if (!process.env.ANTHROPIC_API_KEY) return ["العنوان الأول", "العنوان الثاني", "العنوان الثالث"];
+
+  const introText = firstSecondsText(segments);
+
+  const prompt = `أنت كاتب محتوى محترف لقنوات سوشل ميديا عربية (تيك توك / ريلز / يوتيوب شورتس). مهمتك: اكتب 3 هيدلاينات هوك قوية للفيديو، كل واحد يظهر في أول 6 ثواني ويوقف السكرول.
+
+## السياق
+نص أول 15 ثانية من الفيديو:
+"${introText}"
+
+${HEADLINE_RULES}
 
 أرجع JSON Array فقط — 3 هيدلاينات بالعامية الخليجية الجذابة، كل واحد بزاوية مختلفة:`;
 
-  const headlines = await callClaude(apiKey, prompt, true);
+  const headlines = await callClaude(null, prompt, true);
   const result = Array.isArray(headlines) ? headlines : [headlines];
   await writeJsonAtomic(join(projectDir, "headlines.json"), result);
   return result;
@@ -138,18 +146,8 @@ export async function suggestHeadline(projectId, segments) {
 // "trees" clips because the AI only saw one sentence at a time. We now extract a
 // compact topic summary up front and feed it into every later prompt + every
 // Pexels search, so results stay on-theme across the whole video.
-export async function analyzeVideoContext(projectId, segments) {
-  const apiKey = process.env.OPENROUTER_API_KEY;
-  if (!apiKey || !segments || segments.length === 0) return null;
-
-  const fullText = segments.map(s => s.text).filter(Boolean).join(" ");
-  const prompt = `Analyze this Arabic video transcript and return a compact JSON summary of its VISUAL CONTEXT. No translations, no explanations — JSON only.
-
-Transcript:
-"${fullText}"
-
-Return this schema exactly:
-{
+// سكيما السياق — مشتركة بين الاستدعاء المنفرد والمدموج (عدّل هنا فقط).
+const CONTEXT_SCHEMA = `{
   "topic": "2-4 English words describing what the video is about (the domain, not just surface keywords)",
   "domain": "one of: health | nutrition | food | fitness | business | finance | tech | education | lifestyle | spirituality | marketing | other",
   "subtopics": ["3-5 short English phrases — specific sub-themes that would guide stock-footage search"],
@@ -161,7 +159,38 @@ Example for a video about dietary fiber:
 {"topic":"dietary fiber digestive health","domain":"nutrition","subtopics":["fiber rich foods","gut microbiome","constipation relief","healthy digestion","whole grains"],"visualStyle":"macro close-ups of whole vegetables, fruits, grains, and clean anatomical illustrations of the digestive tract","brollBias":"fiber whole foods digestive gut"}
 
 Example for a video about time management:
-{"topic":"time management productivity","domain":"lifestyle","subtopics":["planning and calendars","focused work","pomodoro clock","morning routine","deep work"],"visualStyle":"minimalist desk setups, hands writing plans, clocks, focused work close-ups","brollBias":"clock calendar productivity focus"}
+{"topic":"time management productivity","domain":"lifestyle","subtopics":["planning and calendars","focused work","pomodoro clock","morning routine","deep work"],"visualStyle":"minimalist desk setups, hands writing plans, clocks, focused work close-ups","brollBias":"clock calendar productivity focus"}`;
+
+async function persistVideoContext(projectId, ctx) {
+  try {
+    const projectDir = join(PROJECTS_ROOT, projectId);
+    const metaPath = join(projectDir, "meta.json");
+    const meta = JSON.parse(await readFile(metaPath, "utf-8").catch(() => "{}"));
+    meta.videoContext = ctx;
+    await writeFile(metaPath, JSON.stringify(meta, null, 2));
+  } catch {}
+}
+
+export async function analyzeVideoContext(projectId, segments) {
+  if (!process.env.ANTHROPIC_API_KEY || !segments || segments.length === 0) return null;
+
+  // خفض تكلفة: لو السياق محسوب سابقاً (analyzeContextAndHeadlines في البايبلاين،
+  // أو استدعاء سابق) نعيده من meta.json بدل استدعاء Claude من جديد — السياق
+  // مشتق من نفس الفيديو فلا يتغير بين الاستدعاءات.
+  try {
+    const metaPath = join(PROJECTS_ROOT, projectId, "meta.json");
+    const meta = JSON.parse(await readFile(metaPath, "utf-8").catch(() => "{}"));
+    if (meta.videoContext && meta.videoContext.topic) return meta.videoContext;
+  } catch {}
+
+  const fullText = segments.map(s => s.text).filter(Boolean).join(" ");
+  const prompt = `Analyze this Arabic video transcript and return a compact JSON summary of its VISUAL CONTEXT. No translations, no explanations — JSON only.
+
+Transcript:
+"${fullText}"
+
+Return this schema exactly:
+${CONTEXT_SCHEMA}
 
 JSON only:`;
 
@@ -171,13 +200,7 @@ JSON only:`;
     if (!match) return null;
     const ctx = JSON.parse(match[0]);
     // Persist into meta.json for later reuse (search-stock, fetchPexelsBroll, etc.)
-    try {
-      const projectDir = join(process.cwd(), "projects", projectId);
-      const metaPath = join(projectDir, "meta.json");
-      const meta = JSON.parse(await readFile(metaPath, "utf-8").catch(() => "{}"));
-      meta.videoContext = ctx;
-      await writeFile(metaPath, JSON.stringify(meta, null, 2));
-    } catch {}
+    await persistVideoContext(projectId, ctx);
     return ctx;
   } catch (e) {
     console.error("[analyzeVideoContext] failed:", e.message);
@@ -185,10 +208,121 @@ JSON only:`;
   }
 }
 
+// === استدعاء مدموج: السياق + الهدلاينات (خطوة ٥، نمط ai) ===
+// قبل الدمج كان النص الكامل يُرسل مرتين (سياق ثم هدلاينات باستدعاء منفصل) —
+// الدمج = round trip واحد وإدخال واحد، أي أرخص **وأسرع**. يكتب meta.videoContext
+// وheadlines.json بنفس عقود الدالتين المنفصلتين، وproposeMotion بعده يلتقط
+// السياق من meta عبر حارس analyzeVideoContext (بلا استدعاء ثانٍ).
+export async function analyzeContextAndHeadlines(projectId, segments) {
+  const projectDir = join(PROJECTS_ROOT, projectId);
+  const fallbackHl = ["العنوان الأول", "العنوان الثاني", "العنوان الثالث"];
+  if (!process.env.ANTHROPIC_API_KEY || !segments || segments.length === 0) {
+    return { ctx: null, headlines: fallbackHl };
+  }
+
+  const fullText = segments.map(s => s.text).filter(Boolean).join(" ");
+  const introText = firstSecondsText(segments);
+
+  const prompt = `مهمتان في رد واحد على نص فيديو عربي (متحدث). أرجع JSON واحداً فقط بالشكل المحدد آخر الرسالة.
+
+## النص الكامل للفيديو:
+"${fullText}"
+
+## المهمة ١ — السياق البصري (visual context)
+Analyze the transcript and produce a compact JSON summary of its VISUAL CONTEXT (English values), following this schema exactly:
+${CONTEXT_SCHEMA}
+
+## المهمة ٢ — ٣ هيدلاينات هوك
+أنت كاتب محتوى محترف لقنوات سوشل ميديا عربية (تيك توك / ريلز / يوتيوب شورتس). اكتب 3 هيدلاينات هوك قوية، كل واحد يظهر في أول 6 ثواني ويوقف السكرول. اعتمد على النص الافتتاحي (أول 15 ثانية):
+"${introText}"
+
+${HEADLINE_RULES}
+
+## شكل الرد النهائي (JSON واحد فقط):
+{"context": { ...سكيما المهمة ١... }, "headlines": ["...", "...", "..."]}`;
+
+  try {
+    const content = await claudeChat(prompt, { temperature: 0.3, max_tokens: 900 });
+    const parsed = extractJSON(content);
+    const ctx = parsed && parsed.context && parsed.context.topic ? parsed.context : null;
+    const headlines = parsed && Array.isArray(parsed.headlines) && parsed.headlines.length
+      ? parsed.headlines : fallbackHl;
+    if (ctx) await persistVideoContext(projectId, ctx);
+    await writeJsonAtomic(join(projectDir, "headlines.json"), headlines);
+    return { ctx, headlines };
+  } catch (e) {
+    // فشل الاستدعاء المدموج ما يكسر الخطوة — نرجع للمسارين المنفصلين.
+    console.warn("[analyzeContextAndHeadlines] merged call failed, falling back:", e.message);
+    const headlines = await suggestHeadline(projectId, segments).catch(() => fallbackHl);
+    const ctx = await analyzeVideoContext(projectId, segments).catch(() => null);
+    return { ctx, headlines };
+  }
+}
+
 // === Motion Proposal (المرحلة 12A) ===
+// يقسّم مقطعاً واحداً طويلاً (نص متصل بلا سكتات) إلى جمل افتراضية بحدود الترقيم
+// العربي، ويوزّع المدة على كل جملة بنسبة طولها. يُستخدم فقط حين يأتي الفيديو
+// ككتلة واحدة، ليعمل توزيع الموشن/البيرول طبيعياً ثم يُحوَّل الناتج لتوقيت صريح.
+function splitSegmentIntoSentences(seg, totalDur, words) {
+  if (!seg) return null;
+  const baseStart = seg.outputStart ?? seg.start ?? 0;
+
+  // مسار دقيق: لو توفّرت كلمات الكابشن بتوقيتها الفعلي، نقسّم لجمل عند علامات
+  // الترقيم (أو ~4 كلمات/28 حرفاً) ونأخذ توقيت كل جملة من أول/آخر كلمة فيها — فتقع
+  // الـ overlays عند اللحظات المنطوقة فعلاً، والهوك (أول جملة) محمي بوقته الحقيقي
+  // بدل تقدير نسبة الأحرف الذي يضع overlay داخل الهوك أو يترك آخر الفيديو فاضياً.
+  const tw = Array.isArray(words) ? words
+    .map((w) => ({
+      text: String(w.text || w.content || "").trim(),
+      start: w.globalStart ?? w.startTime ?? w.outStart,
+      end: w.globalEnd ?? w.endTime ?? w.outEnd,
+    }))
+    .filter((w) => w.text && w.start != null && w.end != null) : [];
+  if (tw.length >= 4) {
+    const groups = [];
+    let cur = [];
+    for (const w of tw) {
+      cur.push(w);
+      const chars = cur.reduce((a, x) => a + x.text.length + 1, 0);
+      const strongEnd = /[؟?!.؛]$/.test(w.text);
+      if (strongEnd || (/[،]$/.test(w.text) && cur.length >= 4) || chars > 30) {
+        groups.push(cur); cur = [];
+      }
+    }
+    if (cur.length) {
+      if (groups.length && cur.length < 2) groups[groups.length - 1].push(...cur);
+      else groups.push(cur);
+    }
+    const segs = groups
+      .filter((g) => g.length)
+      .map((g) => {
+        const s = g[0].start, e = g[g.length - 1].end;
+        return { text: g.map((x) => x.text).join(" "), outputStart: s, outputEnd: e, start: s, end: e, duration: Math.max(0.1, e - s) };
+      })
+      .filter((o) => o.duration > 0);
+    if (segs.length > 1) return segs;
+  }
+
+  // مسار احتياطي: تقسيم بنسبة الأحرف (لو لم تتوفّر أوقات كلمات).
+  const text = String(seg.text || "");
+  const parts = text
+    .split(/(?<=[؟.!?])\s+|،\s+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 4);
+  if (parts.length <= 1) return null;
+  const totalChars = parts.reduce((a, p) => a + p.length, 0) || 1;
+  let acc = baseStart;
+  return parts.map((p) => {
+    const d = totalDur * (p.length / totalChars);
+    const o = { text: p, outputStart: acc, outputEnd: acc + d, start: acc, end: acc + d, duration: d };
+    acc += d;
+    return o;
+  });
+}
+
 export async function proposeMotion(projectId, segments) {
   const apiKey = process.env.ANTHROPIC_API_KEY || process.env.OPENROUTER_API_KEY;
-  const projectDir = join(process.cwd(), "projects", projectId);
+  const projectDir = join(PROJECTS_ROOT, projectId);
 
   if (!apiKey) return [];
 
@@ -218,13 +352,36 @@ export async function proposeMotion(projectId, segments) {
 ---
 ` : "";
 
-  const transcriptList = segments.map((s, i) => `[${i}] [${(s.outputStart || 0).toFixed(1)}s] "${s.text}"`).join("\n");
+  // فيديو أحادي الكتلة الطويل (كلام متصل بلا سكتات): توزيع الموشن المبني على
+  // segments متعددة + حماية أول جملتين ينهار (eligibleCount=0 → enforce يرفض كل
+  // اقتراح). الحل: قسّم الكتلة الواحدة إلى جمل افتراضية ليعمل التوزيع طبيعياً، ثم
+  // (بعد enforce) نحوّل الناتج لتوقيت زمني صريح. الفيديوهات متعددة الـ segments لا
+  // تتأثر إطلاقاً (workSegments === segments).
+  const _totalDur = segments.reduce((a, s) => a + Math.max(0, (s.outputEnd ?? s.end ?? 0) - (s.outputStart ?? s.start ?? 0)), 0);
+  // كلمات الكابشن بتوقيتها الفعلي (لتقسيم دقيق يضع الـ overlays عند اللحظات المنطوقة).
+  let _capWords = [];
+  try {
+    const _caps = JSON.parse(await readFile(join(projectDir, "captions.json"), "utf-8"));
+    // كانت تأخذ كلمات **أول كابشن فقط** (٣ كلمات) → splitSegmentIntoSentences
+    // يسقط للتقسيم بنسبة الأحرف (تقدير غير دقيق) فتظهر اللقطة قبل/بعد لحظتها.
+    // الصحيح: تجميع **كل** كلمات الكابشن بتوقيتها الفعلي → تقسيم جُمَل دقيق يضع
+    // كل لقطة عند اللحظة المنطوقة بالضبط (مثال: لقطة الهملايا عند ذكر "الهيمالايا").
+    const _capArr = Array.isArray(_caps) ? _caps : (_caps?.captions || []);
+    _capWords = _capArr.flatMap((c) => (Array.isArray(c?.words) ? c.words : []));
+  } catch {}
+  const _pseudoSegs = (segments.length <= 2 && _totalDur >= 14)
+    ? splitSegmentIntoSentences(segments[0], _totalDur, _capWords)
+    : null;
+  const usingPseudo = Array.isArray(_pseudoSegs) && _pseudoSegs.length > 1;
+  const workSegments = usingPseudo ? _pseudoSegs : segments;
+
+  const transcriptList = workSegments.map((s, i) => `[${i}] [${(s.outputStart || 0).toFixed(1)}s] "${s.text}"`).join("\n");
 
   // Compute EXACT required counts so the AI can't hide behind "20%" interpretation.
   // User rule: 20% motion + 10% broll + 20% split across non-hook segments,
   // with hard MINIMUMS so short videos still feel visually rich.
   const HOOK_COUNT = 2;
-  const eligibleCount = Math.max(0, segments.length - HOOK_COUNT);
+  const eligibleCount = Math.max(0, workSegments.length - HOOK_COUNT);
 
   // Minimums — enforced as floor (can go higher via %, never lower)
   //   tiny video  (eligible ≤ 2): 1 motion only
@@ -256,7 +413,7 @@ ${contextBlock}
 
 # 🎯 المطلوب منك الآن — عدّ بالضبط (إلزامي):
 
-الفيديو فيه **${segments.length} جملة** → **${HOOK_COUNT} جملة هوك** + **${eligibleCount} جملة مؤهلة للoverlay**.
+الفيديو فيه **${workSegments.length} جملة** → **${HOOK_COUNT} جملة هوك** + **${eligibleCount} جملة مؤهلة للoverlay**.
 
 **أنت ملزم بإرجاع JSON Array فيه بالضبط ${totalRequired} عنصر:**
 - ✅ **${requiredMotion} من type="motion"** — على اللحظات المحورية (أرقام، مفاجآت، مقارنات)
@@ -302,6 +459,19 @@ ${contextBlock}
 | 🔓 كشف/سر | "السر"، "الحقيقة"، "اللي ما يقولونه"، "المفاجأة"، "الجواب" |
 
 ---
+## ⛔⛔ قاعدة نص الموشن (\`overlayText\`) — الأهم:
+لكل موشن **type="motion"** أضف حقل \`"overlayText"\` = **النص المكتوب داخل الموشن**، بشرط:
+- **مختصر ومفهوم يلخّص المعنى** — **مو نسخ من التفريغ ولا شظية جملة**. (غلط: «حتى إذا أنت» ← صح: «تجلس ساعات على الكمبيوتر»).
+- **عنوان: كلمتين إلى ٤ كلمات كحد أقصى.** لا جُمل طويلة — تخرب شكل الموشن.
+- **قائمة (list): ٢-٣ عناصر قصيرة ملموسة** (كلمة/كلمتين لكل عنصر) — أشياء الموقع يسويها فعلاً (مثال: «تقطيع»، «ساوند»، «بي رول»). ضعها في \`props.items\` **بلا إيموجي**.
+- **بلا إيموجي أبداً** في النص.
+
+## ⛔ قاعدة الصورة (\`imageSearch\`):
+- حطّها **فقط** إذا الجملة عن **شيء بصري ملموس محدد** (منتج/شخص مسمّى/معلم/جهاز/حالة واضحة مثل «رجل يشتغل بتركيز»).
+- **جملة عامّة/مجرّدة (بلا شيء بصري واضح) → لا تحط imageSearch إطلاقاً** (وإلا يطلع صورة عشوائية غير مترابطة مثل مجهر).
+- الاستعلام إنجليزي **ملموس ومحدد** (مو «productivity efficiency» المجرّدة): مثال «man editing video on laptop late night».
+
+---
 ## الخطوة 2: اختر الموشن — من هذه القائمة فقط
 
 | نوع الجملة | motionType | متى تستخدمه |
@@ -322,6 +492,7 @@ ${contextBlock}
 | 🔁 مراحل متعددة بخلفية ثابتة | phase | عبارات تتبدل على نفس الخلفية — لما يكون الكلام طويل |
 | 🏅 شارة/ختم/إنجاز | badge | ختم SVG مع نص بالوسط — للإنجازات والشهادات — **لازم مع صورة (imageSearch إلزامي)** |
 | ⚠️ تحذير (بصورة) | warning | دائرة إنذار مع نص + صورة — **لازم مع صورة (imageSearch إلزامي)** |
+| 🌓 جملة فاصلة/تشويق | critical | **قرار بالمعنى لا بكلمات محددة** — أي جملة تخلق تشويق/فضول/توتّر أو تعطي وعداً أو تترك غموضاً قبل ما يجي الشرح/السالفة اللي بعدها (cliffhanger). لا تنتظر عبارة حرفية معيّنة؛ افهم القصد: هل هالجملة تخلي المشاهد «ينتظر اللي بعدها»؟ إذا نعم → critical. أمثلة **توضيحية فقط** (ليست حصرية): «وهذا اللي حيفرق معك»، «من هون بتتغير حياتك»، «بس خليني أوريك الأهم»، «تعرف إيش صار بعدها؟»، سؤال تشويقي قبل الإجابة، وعد بنتيجة/سر، انتقال «قبل ما أكمل…». → شاشة سوداء تظهر عليها آخر كلمات الجملة كلمة-كلمة. أضف \`"props": { "teaser": true }\` |
 | ☪️ آية قرآنية | quran | **إلزامي** لأي آية. أخرج text = النص الكامل بالتشكيل الصحيح + source = "سورة كذا: رقم الآية" + kind="quran". customDuration = مدة الجملة كاملة |
 | 🕌 حديث نبوي | hadith | **إلزامي** لأي حديث. أخرج text = الحديث مع تشكيل خفيف + source = التخريج (رواه البخاري...) + kind="hadith". customDuration = مدة الجملة كاملة |
 
@@ -408,12 +579,12 @@ ${transcriptList}
     "motionType": "counter",
     "motionDescription": "عداد يعد من 0 لـ 90% مع نص 'من الناس'",
     "brollKeywords": "",
-    "soundEffect": "hit"
+    "soundEffect": "tk"
   }
 ]`;
 
-  const callAndNormalize = async (p) => {
-    let cfg = await callClaude(apiKey, p, true);
+  const callAndNormalize = async (p, maxTokens = 8000) => {
+    let cfg = await callClaude(apiKey, p, true, { max_tokens: maxTokens });
     if (!Array.isArray(cfg)) {
       if (cfg && cfg.proposals) cfg = cfg.proposals;
       else cfg = [];
@@ -421,7 +592,10 @@ ${transcriptList}
     return cfg;
   };
 
-  let motionConfig = await callAndNormalize(prompt);
+  // max_tokens مرفوع: رد الموشن لفيديو فيه جمل كثيرة قد يتجاوز 8000 توكن →
+  // الـ JSON ينقطع ناقصاً → extractJSON يفشل في موازنة الأقواس → array فاضي →
+  // صفر موشن. رد أطول يضمن إغلاق الـ array.
+  let motionConfig = await callAndNormalize(prompt, 16000);
 
   // Retry once if the distribution is lopsided (no broll AND no split).
   // Skip retry for tiny videos where the rules allow motion-only.
@@ -430,23 +604,49 @@ ${transcriptList}
     return acc;
   }, {});
   let counts = countByType(motionConfig);
-  const missingBrollOrSplit = (counts.broll || 0) === 0 && (counts.split || 0) === 0;
-  if (eligibleCount >= 3 && missingBrollOrSplit) {
-    console.log(`[proposeMotion] Retry — first response only had motion (${counts.motion || 0}). Re-querying for broll+split.`);
-    const retryPrompt = prompt + `\n\n# ⚠️ محاولة ثانية — ردك الأول كان كله motion بدون broll أو split.
-الآن ارجع بنفس الـ motion اللي اقترحتها، لكن أضف بالضروري:
-- **${requiredBroll} broll على الأقل** (على سقمنتات مختلفة عن الموشن)
-- **${requiredSplit} split على الأقل** (على سقمنتات مختلفة عن الموشن والبي رول)
-لا ترجع بدونها — هاي آخر فرصة.`;
-    const retryConfig = await callAndNormalize(retryPrompt);
+  // كان الشرط: retry فقط لو البي رول والسبلت صفر معاً — فالرد الناقص (١/١/١ بدل
+  // ٢/١/٢) كان يمرّ بلا تعويض ويطلع الفيديو تحت النسب المعتمدة. الآن: retry عند
+  // أي نقص عن الأعداد المطلوبة.
+  const deficitOf = (c) => Math.max(0, requiredMotion - (c.motion || 0))
+    + Math.max(0, requiredBroll - (c.broll || 0))
+    + Math.max(0, requiredSplit - (c.split || 0));
+  if (eligibleCount >= 3 && deficitOf(counts) > 0) {
+    console.log(`[proposeMotion] Retry — first response below required (motion=${counts.motion || 0}/${requiredMotion} broll=${counts.broll || 0}/${requiredBroll} split=${counts.split || 0}/${requiredSplit}).`);
+    const retryPrompt = prompt + `\n\n# ⚠️ محاولة ثانية — ردك الأول كان ناقصاً عن الأعداد المطلوبة (رجّعت: motion=${counts.motion || 0}، broll=${counts.broll || 0}، split=${counts.split || 0}).
+أرجِع الآن القائمة **كاملة** بالأعداد المطلوبة بالضبط:
+- **${requiredMotion} من type="motion"**
+- **${requiredBroll} من type="broll"**
+- **${requiredSplit} من type="split"**
+كل واحد على segmentIndex مختلف (>= 2). لا ترجع أقل — هاي آخر فرصة.`;
+    const retryConfig = await callAndNormalize(retryPrompt, 16000);
     const retryCounts = countByType(retryConfig);
-    // Keep retry only if it actually added broll/split
-    if ((retryCounts.broll || 0) > 0 || (retryCounts.split || 0) > 0) {
+    // Keep the retry only if it reduced the deficit.
+    if (retryConfig.length > 0 && deficitOf(retryCounts) < deficitOf(counts)) {
       motionConfig = retryConfig;
       counts = retryCounts;
       console.log(`[proposeMotion] Retry accepted — motion=${counts.motion || 0} broll=${counts.broll || 0} split=${counts.split || 0}`);
     } else {
-      console.log(`[proposeMotion] Retry still empty on broll/split — keeping first response.`);
+      console.log(`[proposeMotion] Retry didn't improve — keeping first response.`);
+    }
+  }
+
+  // شبكة أمان حقيقية (لا synthetic وهمي): لو الرد فاضٍ تماماً — Claude اعتذر
+  // أو انقطع رده — أعد الطلب مرة بتشديد صريح. نريد موشنات حقيقية لا placeholder.
+  if (motionConfig.length === 0) {
+    console.log(`[proposeMotion] Empty result — hard retry for REAL motions.`);
+    const hardRetryPrompt = prompt + `
+
+# ⚠️ تنبيه حاسم: ردك السابق كان فارغاً أو غير صالح.
+أرجِع الآن **JSON Array فقط** فيه ${totalRequired} عنصر بالضبط كما هو مطلوب أعلاه.
+- أول حرف في ردك \`[\` وآخر حرف \`]\`.
+- ممنوع أي نص أو شرح أو أقواس مربعة \`[ ]\` داخل الكلام.`;
+    const recovered = await callAndNormalize(hardRetryPrompt, 16000);
+    if (recovered.length > 0) {
+      motionConfig = recovered;
+      counts = countByType(motionConfig);
+      console.log(`[proposeMotion] Hard retry recovered ${motionConfig.length} proposals.`);
+    } else {
+      console.warn(`[proposeMotion] Hard retry STILL empty — Claude returned no motions.`);
     }
   }
 
@@ -465,7 +665,47 @@ ${transcriptList}
   );
 
   // Enforce hook-protection + 20/10/20 distribution by output duration
-  motionConfig = enforceMotionDistribution(motionConfig, segments);
+  motionConfig = enforceMotionDistribution(motionConfig, workSegments);
+
+  // فيديو أحادي الكتلة: enforce وزّع الاقتراحات على الجمل الافتراضية. نحوّل الآن
+  // كل overlay إلى توقيت زمني صريح (originalStartTime + customStartTime) داخل
+  // المقطع الحقيقي الوحيد — فيعرضه computeOverlayPlan في مكانه الصحيح بدل الاعتماد
+  // على segmentIndex (لا يوجد له مقطع حقيقي مقابل في الفيديو أحادي الكتلة).
+  if (usingPseudo) {
+    motionConfig = motionConfig.map((m) => {
+      const ps = workSegments[m.segmentIndex];
+      const t = ps ? (ps.start ?? ps.outputStart ?? 0) : 0;
+      const baseDur = (m.customDuration && m.customDuration > 0)
+        ? m.customDuration
+        : (ps ? Math.min(2.2, Math.max(1.5, (ps.duration || 2) * 0.8)) : 2);
+      // السبلت أطول ~نص ثانية (طلب المستخدم) ليعطي وقتاً لاستيعاب اللقطة جنب المتكلم.
+      const dur = m.type === "split" ? baseDur + 0.5 : baseDur;
+      return {
+        ...m,
+        segmentIndex: 0,
+        originalStartTime: Math.round(t * 100) / 100,
+        customStartTime: Math.round(t * 100) / 100,
+        customDuration: Math.round(dur * 100) / 100,
+        srcText: ps ? (ps.text || "") : "",   // نص الجملة الأصلية — لفلتر السعر/الضمان لاحقاً
+      };
+    });
+  }
+
+  // #7: منع البيرول/السبلت عندما يكون المتكلم يعرض شيئاً أمام الكاميرا (كلمات
+  // إشارة مثل «شوفوا معي/خليني أوريك/شوف») — نبقي الشاشة على المتكلم. فلتر حتمي
+  // على نص جملة الـoverlay (srcText للكتلة الواحدة، وإلا نص المقطع).
+  {
+    const DEIXIS_RE = /(?:^|\s)(?:شوف(?:وا|ها|ه|ي)?|شف|طالع(?:وا)?|انظر(?:وا)?|خل[يّ]ني?\s*أ?ور[يّ]ك?|أ?ور[يّ]كم?|تعال(?:وا)?\s*نشوف|هذا\s+اللي|هذي\s+اللي|شاهد(?:وا)?)(?:\s|$)/;
+    const before = motionConfig.length;
+    motionConfig = motionConfig.filter((m) => {
+      if (m.type !== "broll" && m.type !== "split") return true;
+      const segText = m.srcText || workSegments[m.segmentIndex]?.text || "";
+      return !DEIXIS_RE.test(segText);
+    });
+    if (motionConfig.length !== before) {
+      console.log(`[proposeMotion] deixis filter: أُسقط ${before - motionConfig.length} بي رول/سبلت (المتكلم يعرض شيئاً أمام الكاميرا)`);
+    }
+  }
 
   await writeFile(join(projectDir, "motion_proposals.json"), JSON.stringify(motionConfig, null, 2));
   return motionConfig;
@@ -485,7 +725,7 @@ ${transcriptList}
  * بنفس شكل proposeMotion عشان generateMotionCode يجلبها من Pexels بدون تغيير.
  */
 export async function proposeUniformOverlays(projectId, segments, overlayType) {
-  const projectDir = join(process.cwd(), "projects", projectId);
+  const projectDir = join(PROJECTS_ROOT, projectId);
   const type = overlayType === "split" ? "split" : "broll";
 
   const buildFallback = () => segments.map((s, i) => ({
@@ -738,7 +978,7 @@ export async function translateToEnglish(text, max = 4) {
 - Concrete, filmable nouns + adjectives. No articles, no quotes, no negations.
 Arabic: "${t}"
 English keywords:`;
-    const out = await claudeChat(prompt, { temperature: 0.1, max_tokens: 40 });
+    const out = await claudeChat(prompt, { temperature: 0.1, max_tokens: 40, model: lightModel() });
     const kw = (out || "").trim().split(/\n/)[0].replace(/^["'`]+|["'`]+$/g, "").trim();
     return kw || t;
   } catch {
@@ -845,15 +1085,19 @@ function enforceMotionDistribution(proposals, segments) {
   // visually stack ("لقطات فوق بعض").
   const OVERLAY_FOOTPRINT = 3.5;
   const placed = []; // [{ start, end }] output-time spans of accepted overlays
-  const footprintOf = (idx) => {
+  const footprintOf = (idx, fp = OVERLAY_FOOTPRINT) => {
     const start = segOutStart(idx);
-    return { start, end: start + Math.max(overlayDuration(idx), OVERLAY_FOOTPRINT) };
+    return { start, end: start + Math.max(overlayDuration(idx), fp) };
   };
   // Collides with ANY already-placed overlay (motion/broll/split) → would stack.
-  const collidesPlaced = (idx) => {
-    const f = footprintOf(idx);
+  // fp قابل للتخفيف: أرضيات الحد الأدنى تعيد المحاولة بمساحة أصغر (طول الـoverlay
+  // الفعلي) لمّا تكون المقاطع قصيرة و3.5s تحجب كل المرشّحين — كانت الأرضية تفشل
+  // بصمت فيطلع الفيديو بموشن واحد ("ماضفلي الا موشن واحد").
+  const collidesPlaced = (idx, fp = OVERLAY_FOOTPRINT) => {
+    const f = footprintOf(idx, fp);
     return placed.some((p) => !(f.end <= p.start || f.start >= p.end));
   };
+  const RELAXED_FOOTPRINT = MAX_OVERLAY_SEC; // 2s — يمنع التراكب الفعلي فقط
 
   // Pick `count` proposals spread EVENLY across their output-time span — instead
   // of taking the earliest ones until a duration target is hit (which clustered
@@ -905,19 +1149,22 @@ function enforceMotionDistribution(proposals, segments) {
   // the leftover bucket onto unused segments.
   let motionCount = result.filter(r => r.type === "motion").length;
   if (motionCount < MIN_MOTIONS) {
-    const remainingMotions = buckets.motion.filter(p => !usedSegs.has(p.segmentIndex));
-    for (const p of remainingMotions) {
+    // مسارَان: صارم (3.5s) ثم مخفّف (2s) — المقاطع القصيرة كانت تحجب كل المرشّحين
+    // في المسار الصارم فتفشل الأرضية بصمت ويطلع الفيديو بموشن واحد.
+    for (const fp of [OVERLAY_FOOTPRINT, RELAXED_FOOTPRINT]) {
       if (motionCount >= MIN_MOTIONS) break;
-      if (collidesPlaced(p.segmentIndex)) continue;
-      result.push(p);
-      usedSegs.add(p.segmentIndex);
-      placed.push(footprintOf(p.segmentIndex));
-      motionCount++;
-    }
-    // If we still don't have 2 motions because the AI didn't propose enough,
-    // synthesise a second one onto the largest unused non-hook segment so
-    // the floor holds even with a sparse proposal.
-    if (motionCount < MIN_MOTIONS) {
+      const remainingMotions = buckets.motion.filter(p => !usedSegs.has(p.segmentIndex));
+      for (const p of remainingMotions) {
+        if (motionCount >= MIN_MOTIONS) break;
+        if (collidesPlaced(p.segmentIndex, fp)) continue;
+        result.push(p);
+        usedSegs.add(p.segmentIndex);
+        placed.push(footprintOf(p.segmentIndex, fp));
+        motionCount++;
+      }
+      // If we still don't have 2 motions because the AI didn't propose enough,
+      // synthesise a second one onto the largest unused non-hook segment so
+      // the floor holds even with a sparse proposal.
       const candidates = [];
       for (let i = HOOK_SEGMENT_COUNT; i < segments.length; i++) {
         if (!usedSegs.has(i)) candidates.push({ idx: i, dur: segDuration(i) });
@@ -925,7 +1172,7 @@ function enforceMotionDistribution(proposals, segments) {
       candidates.sort((a, b) => b.dur - a.dur);
       for (const c of candidates) {
         if (motionCount >= MIN_MOTIONS) break;
-        if (collidesPlaced(c.idx)) continue;
+        if (collidesPlaced(c.idx, fp)) continue;
         const seg = segments[c.idx];
         result.push({
           type: "motion",
@@ -936,7 +1183,7 @@ function enforceMotionDistribution(proposals, segments) {
           synthetic: true,
         });
         usedSegs.add(c.idx);
-        placed.push(footprintOf(c.idx));
+        placed.push(footprintOf(c.idx, fp));
         motionCount++;
       }
     }
@@ -952,18 +1199,21 @@ function enforceMotionDistribution(proposals, segments) {
     if (tooShortForVariety) return;
     let count = result.filter(r => r.type === type).length;
     if (count >= min) return;
-    // First try leftover AI proposals of this type
-    const remaining = (buckets[type] || []).filter(p => !usedSegs.has(p.segmentIndex));
-    for (const p of remaining) {
+    // مساران: صارم ثم مخفّف (نفس منطق أرضية الموشن) حتى لا تفشل الأرضية بصمت
+    // على المقاطع القصيرة.
+    for (const fp of [OVERLAY_FOOTPRINT, RELAXED_FOOTPRINT]) {
       if (count >= min) break;
-      if (collidesPlaced(p.segmentIndex)) continue;
-      result.push(p);
-      usedSegs.add(p.segmentIndex);
-      placed.push(footprintOf(p.segmentIndex));
-      count++;
-    }
-    // Synthesise on the largest free non-hook segment if still short
-    if (count < min) {
+      // First try leftover AI proposals of this type
+      const remaining = (buckets[type] || []).filter(p => !usedSegs.has(p.segmentIndex));
+      for (const p of remaining) {
+        if (count >= min) break;
+        if (collidesPlaced(p.segmentIndex, fp)) continue;
+        result.push(p);
+        usedSegs.add(p.segmentIndex);
+        placed.push(footprintOf(p.segmentIndex, fp));
+        count++;
+      }
+      // Synthesise on the largest free non-hook segment if still short
       const candidates = [];
       for (let i = HOOK_SEGMENT_COUNT; i < segments.length; i++) {
         if (!usedSegs.has(i)) candidates.push({ idx: i, dur: segDuration(i) });
@@ -971,7 +1221,7 @@ function enforceMotionDistribution(proposals, segments) {
       candidates.sort((a, b) => b.dur - a.dur);
       for (const c of candidates) {
         if (count >= min) break;
-        if (collidesPlaced(c.idx)) continue;
+        if (collidesPlaced(c.idx, fp)) continue;
         const seg = segments[c.idx];
         result.push({
           type,
@@ -983,7 +1233,7 @@ function enforceMotionDistribution(proposals, segments) {
           synthetic: true,
         });
         usedSegs.add(c.idx);
-        placed.push(footprintOf(c.idx));
+        placed.push(footprintOf(c.idx, fp));
         count++;
       }
     }
@@ -1090,6 +1340,7 @@ JSON only, exactly:
       imageUrls: candidates.map((c) => c.thumbUrl),
       max_tokens: 120 + candidates.length * 80,
       temperature: 0,
+      model: lightModel(), // فحص صلاحية/رفض بسيط للصور المصغرة — Haiku يكفي
     });
     const m = (text || "").match(/\{[\s\S]*\}/);
     if (!m) return null;
@@ -1110,7 +1361,7 @@ JSON only, exactly:
 function persistUsedPexelsId(projectId, videoId) {
   return withProjectLock(projectId, async () => {
     try {
-      const metaPath = join(process.cwd(), "projects", projectId, "meta.json");
+      const metaPath = join(PROJECTS_ROOT, projectId, "meta.json");
       const meta = JSON.parse(await readFile(metaPath, "utf-8"));
       const used = Array.isArray(meta.usedPexelsIds) ? meta.usedPexelsIds : [];
       if (!used.includes(videoId)) used.push(videoId);
@@ -1154,7 +1405,7 @@ export async function fetchPexelsBroll(projectId, brollKeywords, opts = {}) {
   let topic = "";
   const projectUsedIds = new Set();
   try {
-    const meta = JSON.parse(await readFile(join(process.cwd(), "projects", projectId, "meta.json"), "utf-8"));
+    const meta = JSON.parse(await readFile(join(PROJECTS_ROOT, projectId, "meta.json"), "utf-8"));
     topicBias = meta?.videoContext?.brollBias || "";
     topic = meta?.videoContext?.topic || "";
     for (const id of (Array.isArray(meta.usedPexelsIds) ? meta.usedPexelsIds : [])) projectUsedIds.add(id);
@@ -1174,8 +1425,12 @@ export async function fetchPexelsBroll(projectId, brollKeywords, opts = {}) {
     const coreWords = (n) => brollKeywords.split(/\s+/).filter(w => w && !w.startsWith("-")).slice(0, n).join(" ");
     const doSearch = async (q, portrait = true) => {
       if (!q) return [];
+      // تنويع المصدر: per_page أكبر + صفحة عشوائية خفيفة، فمشاريع مختلفة بنفس
+      // الكلمات تسحب مجموعة لقطات مختلفة. الاختيار يُحسم مرة وقت المعالجة ويُخزَّن
+      // في motion_codes، فالمعاينة == الرندر مضمونان (لا عشوائية وقت العرض).
+      const page = 1 + Math.floor(Math.random() * 2);
       const url = "https://api.pexels.com/videos/search?query=" + encodeURIComponent(q) +
-        "&per_page=10" + (portrait ? "&orientation=portrait" : "");
+        "&per_page=15&page=" + page + (portrait ? "&orientation=portrait" : "");
       const r = await fetch(url, { headers: { Authorization: pexelsKey } });
       const d = await r.json();
       return d.videos || [];
@@ -1211,7 +1466,7 @@ export async function fetchPexelsBroll(projectId, brollKeywords, opts = {}) {
         durScore = Math.max(0, 100 - gap * 8);
       }
       const resScore = Math.min(20, Math.round(((file?.height || 0) / 1080) * 20));
-      const relevanceBias = Math.max(0, 12 - idx * 2);
+      const relevanceBias = Math.max(0, 6 - idx); // خفّفناه: ترتيب Pexels ما يطغى على درجة الـ vision (تنويع)
       const targetBonus = Math.max(0, 30 - Math.abs(dur - targetSec) * 6);
       return { v, file, textScore: durScore + resScore + relevanceBias + targetBonus };
     }).sort((a, b) => b.textScore - a.textScore);
@@ -1252,7 +1507,14 @@ export async function fetchPexelsBroll(projectId, brollKeywords, opts = {}) {
       .filter((c) => !c.vision.reject)
       .map((c) => ({ ...c, finalScore: (c.vision.relevance * 100) + c.textScore * 0.2 }))
       .sort((a, b) => b.finalScore - a.finalScore);
-    const best = ranked.find((c) => c.vision.skip || c.vision.relevance >= VISION_THRESHOLD) || null;
+    // تنويع: بدل أخذ الأعلى دائماً (يعطي نفس اللقطة لنفس الكلمات عبر المشاريع)،
+    // نأخذ مرشحاً عشوائياً من أفضل ٤ مؤهَّلين (اجتازوا vision فوق العتبة) — كلهم
+    // ذوو صلة فالتنويع لا يضرّ الجودة. يُحسم مرة ويُخزَّن (المعاينة==الرندر).
+    const qualified = ranked.filter((c) => c.vision.skip || c.vision.relevance >= VISION_THRESHOLD);
+    const topQualified = qualified.slice(0, Math.min(4, qualified.length));
+    const best = topQualified.length > 0
+      ? topQualified[Math.floor(Math.random() * topQualified.length)]
+      : null;
     if (!best || !best.file?.link) {
       console.warn("[Pexels] no candidate passed comparative vision for query:", searchQuery.slice(0, 80));
       return null;
@@ -1267,13 +1529,13 @@ export async function fetchPexelsBroll(projectId, brollKeywords, opts = {}) {
     if (!downloadRes.ok) throw new Error("Failed to download video");
 
     const filename = "broll_" + video.id + ".mp4";
-    const outputPath = join(process.cwd(), "projects", projectId, filename);
+    const outputPath = join(PROJECTS_ROOT, projectId, filename);
     await pipeline(downloadRes.body, createWriteStream(outputPath));
 
     if (video.image) {
       try {
         const thumbRes = await fetch(video.image);
-        const thumbPath = join(process.cwd(), "projects", projectId, "thumb_" + video.id + ".jpg");
+        const thumbPath = join(PROJECTS_ROOT, projectId, "thumb_" + video.id + ".jpg");
         await pipeline(thumbRes.body, createWriteStream(thumbPath));
       } catch(e) { /* thumbnail is optional */ }
     }
@@ -1332,7 +1594,7 @@ function cleanTypeScriptFromCode(code) {
 // === Generate Motion Code (المرحلة 12B) ===
 export async function generateMotionCode(projectId, motionProposals) {
   const apiKey = process.env.OPENROUTER_API_KEY;
-  const projectDir = join(process.cwd(), "projects", projectId);
+  const projectDir = join(PROJECTS_ROOT, projectId);
 
   if (!apiKey || !motionProposals || motionProposals.length === 0) return [];
 
@@ -1392,7 +1654,10 @@ export async function generateMotionCode(projectId, motionProposals) {
         filename: brollFile,
         thumbnail: null,
         segmentIndex: proposal.segmentIndex,
-        originalStartTime: segmentsData[proposal.segmentIndex]?.start || 0,
+        // احترم التوقيت الصريح إن وُجد (فيديو أحادي الكتلة)؛ وإلا اشتقّه من المقطع.
+        originalStartTime: proposal.originalStartTime ?? (segmentsData[proposal.segmentIndex]?.start || 0),
+        ...(proposal.customStartTime != null ? { customStartTime: proposal.customStartTime } : {}),
+        ...(proposal.customDuration != null ? { customDuration: proposal.customDuration } : {}),
         ...(isChunk ? { chunkIndex: proposal.chunkIndex, chunkCount: proposal.chunkCount } : {}),
         brollKeywords: proposal.brollKeywords || "",
         motionDescription: proposal.motionDescription || "",
@@ -1499,7 +1764,7 @@ export async function generateMotionCode(projectId, motionProposals) {
       console.log("[Motion] Downloading image from URL:", motionData.imageUrl);
       try {
         const imgFilename = `motion_visual_${proposal.segmentIndex}_${Date.now()}.png`;
-        const imgPath = join(process.cwd(), "projects", projectId, imgFilename);
+        const imgPath = join(PROJECTS_ROOT, projectId, imgFilename);
         const dlRes = await fetch(motionData.imageUrl);
         if (dlRes.ok) {
           await pipeline(dlRes.body, createWriteStream(imgPath));
@@ -1524,7 +1789,7 @@ export async function generateMotionCode(projectId, motionProposals) {
             const photo = imgData.photos[0];
             const imgUrl = photo.src.medium || photo.src.small;
             const imgFilename = `motion_visual_${proposal.segmentIndex}_${photo.id}.jpg`;
-            const imgPath = join(process.cwd(), "projects", projectId, imgFilename);
+            const imgPath = join(PROJECTS_ROOT, projectId, imgFilename);
             const dlRes = await fetch(imgUrl);
             if (dlRes.ok) {
               await pipeline(dlRes.body, createWriteStream(imgPath));
@@ -1547,7 +1812,7 @@ export async function generateMotionCode(projectId, motionProposals) {
           if (imgData.photos?.[0]) {
             const photo = imgData.photos[0];
             const imgFilename = `motion_img_${photo.id}.jpg`;
-            const imgPath = join(process.cwd(), "projects", projectId, imgFilename);
+            const imgPath = join(PROJECTS_ROOT, projectId, imgFilename);
             const dlRes = await fetch(photo.src.medium || photo.src.small);
             if (dlRes.ok) { await pipeline(dlRes.body, createWriteStream(imgPath)); localImageFile = imgFilename; }
           }
@@ -1566,7 +1831,10 @@ export async function generateMotionCode(projectId, motionProposals) {
       type: "motion",
       props: motionData,
       segmentIndex: proposal.segmentIndex,
-      originalStartTime: segmentsData[proposal.segmentIndex]?.start || 0,
+      // احترم التوقيت الصريح إن وُجد (فيديو أحادي الكتلة)؛ وإلا اشتقّه من المقطع.
+      originalStartTime: proposal.originalStartTime ?? (segmentsData[proposal.segmentIndex]?.start || 0),
+      ...(proposal.customStartTime != null ? { customStartTime: proposal.customStartTime } : {}),
+      ...(proposal.customDuration != null ? { customDuration: proposal.customDuration } : {}),
       motionDescription: proposal.motionDescription,
       soundEffect: proposal.soundEffect || "whoosh",
     };
@@ -1581,29 +1849,27 @@ export async function generateMotionCode(projectId, motionProposals) {
   // Filter nulls (skipped / errored proposals) and preserve original chronological order.
   const generatedCodes = results.filter(Boolean);
 
-  // Fallback for split-broll coverage: a split whose Pexels fetch failed (all
-  // candidates vetoed / 0 results) has filename=null → computeOverlayPlan drops
-  // it → a GAP where the speaker fills the screen. Give it the nearest succeeded
-  // split's clip. A repeated clip on one rare segment beats a hole — and keeps
-  // preview == render (both read this same file). Plain b-roll is left as-is.
+  // User rule (لا تتكرّر لقطة أبداً) — أمران:
+  // 1) السبلت/البي رول الذي فشل جلبه (filename=null) كان يأخذ نسخة من أقرب سبلت
+  //    ناجح → تكرار. الآن نتركه بلا ملف (computeOverlayPlan يُسقطه فيظهر الفيديو
+  //    الأصلي مكانه) — لقطة فريدة أو لا شيء.
+  // 2) Pexels قد يُرجِع نفس الفيديو لكلمتين متقاربتين، أو يحدث تسابق في
+  //    batchUsedPexelsIds أثناء الجلب المتوازي → نفس الملف على overlayين. نُبقي
+  //    أول ظهور لكل ملف ونُسقط الباقي (filename=null) فلا يتكرّر على التايم لاين.
   {
-    const okSplits = generatedCodes.filter((c) => c.type === "split" && c.filename);
-    if (okSplits.length) {
-      for (const c of generatedCodes) {
-        if (c.type === "split" && !c.filename) {
-          let best = okSplits[0], bd = Infinity;
-          for (const o of okSplits) {
-            const d = Math.abs((o.segmentIndex ?? 0) - (c.segmentIndex ?? 0));
-            if (d < bd) { bd = d; best = o; }
-          }
-          c.filename = best.filename;
-          c.aiGenerated = false;
-          c.needsGeneration = false;
-          c.fallbackFromSeg = best.segmentIndex;
-          console.log(`[Split] seg ${c.segmentIndex} fetch failed → reused clip from seg ${best.segmentIndex} (no gap)`);
-        }
+    const seenFiles = new Set();
+    let dups = 0;
+    for (const c of generatedCodes) {
+      if (!c.filename) continue;
+      if (seenFiles.has(c.filename)) {
+        c.filename = null;
+        c.needsGeneration = true;
+        dups++;
+      } else {
+        seenFiles.add(c.filename);
       }
     }
+    if (dups > 0) console.log(`[Dedup] removed ${dups} duplicate clip file(s) — no repeats on timeline.`);
   }
 
   // Single atomic flush — safe now that all concurrent writes finished before this line.

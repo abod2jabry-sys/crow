@@ -1,4 +1,6 @@
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { NextResponse } from "next/server";
+import { serverError } from "@/lib/api-error";
 import { readFile } from "fs/promises";
 import { join } from "path";
 
@@ -10,7 +12,7 @@ export async function POST(request) {
     const apiKey = process.env.OPENROUTER_API_KEY;
     if (!apiKey) return NextResponse.json({ error: "API key missing" }, { status: 500 });
 
-    const projectDir = join(process.cwd(), "projects", projectId);
+    const projectDir = join(PROJECTS_ROOT, projectId);
 
     // Load captions
     let captions = [];
@@ -63,6 +65,6 @@ ${captionTexts}
 
     return NextResponse.json({ emojiList });
   } catch (err) {
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return serverError("project/generate-emoji", err);
   }
 }

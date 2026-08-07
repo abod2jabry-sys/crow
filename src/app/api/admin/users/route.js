@@ -1,16 +1,17 @@
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { NextResponse } from "next/server";
 import { readFileSync, readdirSync, existsSync } from "fs";
 import { join } from "path";
 import { getSessionUser } from "@/lib/auth";
 import { getDb } from "@/lib/db";
-import { PLANS } from "@/lib/credits";
+import { PLANS, usageByUserSince, VIDEO_PROCESS_USD } from "@/lib/credits";
 
 export const dynamic = "force-dynamic";
 
 // عدد مشاريع كل مالك (مسح خفيف لـ meta.json مرة واحدة).
 function projectCountsByOwner() {
   const counts = {};
-  const root = join(process.cwd(), "projects");
+  const root = PROJECTS_ROOT;
   if (!existsSync(root)) return counts;
   for (const name of readdirSync(root)) {
     if (name === "podcasts" || name === "lipsync") continue;
@@ -46,14 +47,30 @@ export async function GET(request) {
       .all(Date.now())) {
       sessionCounts[row.user_id] = row.n;
     }
+
+    const monthStart = Date.now() - 30 * 86400_000;
+    // استهلاك كل مستخدم: آخر ٣٠ يوم + منذ البداية (تقدير التكلفة الدولارية).
+    const usage30d = usageByUserSince(monthStart);
+    const usageAll = usageByUserSince(0);
+    const zero = { creditsSpent: 0, creditValueUsd: 0, estCostUsd: 0, videoCount: 0 };
+
     const mapped = users.map((u) => ({
       ...u,
       planLabel: u.plan ? PLANS[u.plan]?.label || u.plan : "—",
       projectCount: projCounts[u.id] || 0,
       sessionCount: sessionCounts[u.id] || 0,
+      usage30d: usage30d.get(u.id) || zero,
+      usageAll: usageAll.get(u.id) || zero,
     }));
 
-    const monthStart = Date.now() - 30 * 86400_000;
+    // إجماليات التكلفة عبر كل المستخدمين (آخر ٣٠ يوم).
+    let costUsd30d = 0, revenueUsd30d = 0, videos30d = 0;
+    for (const v of usage30d.values()) {
+      costUsd30d += v.estCostUsd;
+      revenueUsd30d += v.creditValueUsd;
+      videos30d += v.videoCount;
+    }
+
     const stats = {
       totalUsers: users.length,
       activeSubs: users.filter((u) => u.status === "active" && u.plan !== "trial").length,
@@ -63,9 +80,10 @@ export async function GET(request) {
         db
           .prepare("SELECT COALESCE(SUM(-amount), 0) n FROM credit_ledger WHERE amount < 0 AND ts > ?")
           .get(monthStart).n,
-      videos30d: db
-        .prepare("SELECT COUNT(*) n FROM credit_ledger WHERE action = 'video' AND ts > ?")
-        .get(monthStart).n,
+      videos30d,
+      costUsd30d: +costUsd30d.toFixed(2),         // تكلفتنا الفعلية التقديرية (COGS)
+      revenueUsd30d: +revenueUsd30d.toFixed(2),   // قيمة الكردت المستهلك
+      videoProcessUsd: VIDEO_PROCESS_USD,
     };
     return NextResponse.json({ users: mapped, stats, plans: Object.keys(PLANS) });
   } catch (err) {

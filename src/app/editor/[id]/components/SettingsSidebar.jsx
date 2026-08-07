@@ -1,7 +1,12 @@
 "use client";
 import { memo, useEffect, useState } from "react";
+import { useEditorLang } from "@/lib/editor-i18n";
 import { CAPTION_STYLES, HEADLINE_STYLES } from "./helpers";
+import { CAPTION_TICK_SOUNDS, sfxUrl } from "@/lib/sfx-library";
 import { FONTS, DEFAULT_FONT_ID } from "@/lib/fonts";
+import { TRANSITIONS } from "@/lib/broll-transitions";
+import HoverFlyout from "./HoverFlyout";
+import { CREDIT_COSTS, ensureCredits, refreshCredits } from "@/lib/credits-client";
 
 // Iconify collections we surface in the picker. Order = display order in
 // the dropdown. Each gets a label + isAnimated/isColored hint shown to the
@@ -18,6 +23,21 @@ const COLLECTIONS = [
   { id: "line-md",            label: "خطوط متحركة",      colored: false, animated: true },
   { id: "mdi",                label: "Material",          colored: false, animated: false },
   { id: "tabler",             label: "Tabler",            colored: false, animated: false },
+];
+
+// ألوان الأيقونة بأسماء (طلب المستخدم: أسماء مو صور) — تُعرض في قائمة منسدلة.
+const NAMED_COLORS = [
+  { name: "أبيض", hex: "#ffffff" },
+  { name: "أسود", hex: "#000000" },
+  { name: "أصفر", hex: "#ffe500" },
+  { name: "ذهبي", hex: "#c9a04e" },
+  { name: "أحمر", hex: "#ef4444" },
+  { name: "برتقالي", hex: "#f97316" },
+  { name: "أخضر", hex: "#22c55e" },
+  { name: "أزرق", hex: "#3b82f6" },
+  { name: "سماوي", hex: "#38bdf8" },
+  { name: "بنفسجي", hex: "#a78bfa" },
+  { name: "وردي", hex: "#ec4899" },
 ];
 
 // Translate Arabic queries → English so the Iconify search returns hits.
@@ -89,6 +109,24 @@ function isColoredSet(iconName) {
   return !!col?.colored;
 }
 
+// منتقي لون بأسماء (قائمة منسدلة بأسماء عربية) — بدل منتقي اللون الخام.
+function NamedColorSelect({ value, onChange }) {
+  const { t: tI18n } = useEditorLang();
+  const cur = (value || "#ffffff").toLowerCase();
+  const known = NAMED_COLORS.some((c) => c.hex === cur);
+  return (
+    <select
+      value={cur}
+      onChange={(e) => onChange(e.target.value)}
+      title="لون الأيقونة"
+      style={{ fontSize: 9, padding: "1px 4px", background: "rgba(255,255,255,0.06)", border: "1px solid var(--border)", borderRadius: 3, color: "var(--text-primary)", maxWidth: 84 }}
+    >
+      {!known && <option value={cur}>{tI18n.options.custom}</option>}
+      {NAMED_COLORS.map((c) => <option key={c.hex} value={c.hex}>{c.name}</option>)}
+    </select>
+  );
+}
+
 function IconsAccordion({ project, setProject, projectId, toast }) {
   const icons = project?.icons || [];
   const [query, setQuery] = useState("");
@@ -125,7 +163,7 @@ function IconsAccordion({ project, setProject, projectId, toast }) {
       await fetch("/api/project/icons", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ projectId, icon: {
-          iconName, time, duration: 2.5, x: 50, y: 28, size: 160, color: colored ? null : "#ffffff",
+          iconName, time, duration: 2.5, x: 50, y: 85, size: 165, color: colored ? null : "#ffffff",
         } }),
       });
       await refresh();
@@ -156,6 +194,9 @@ function IconsAccordion({ project, setProject, projectId, toast }) {
   };
 
   const aiPropose = async () => {
+    // خصم كردت اقتراح الأيقونات قبل البدء.
+    const credit = await ensureCredits(CREDIT_COSTS.icons);
+    if (!credit.ok) { toast?.error?.(`رصيد الكردت غير كافٍ — يحتاج ${CREDIT_COSTS.icons} كردت.`); return; }
     setAiBusy(true);
     try {
       const r = await fetch("/api/project/icons/propose", {
@@ -163,6 +204,7 @@ function IconsAccordion({ project, setProject, projectId, toast }) {
         body: JSON.stringify({ projectId }),
       });
       const d = await r.json();
+      refreshCredits();
       if (d.error) toast?.error?.(d.error);
       else toast?.success?.(`تم اقتراح ${d.icons?.length || 0} أيقونات`);
       await refresh();
@@ -170,12 +212,30 @@ function IconsAccordion({ project, setProject, projectId, toast }) {
     setAiBusy(false);
   };
 
+  // صف مضغوط ظاهر دائماً؛ لوحة البحث/الإضافة/التخصيص تنبثق يسار الصف عند الهوفر.
+  const trigger = (
+    <div style={{
+      display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px",
+      padding: "10px 12px", background: "rgba(255,255,255,0.06)",
+      border: "1px solid rgba(255,255,255,0.16)", borderRadius: "8px",
+    }}>
+      <div style={{ minWidth: 0 }}>
+        <div style={{ fontSize: "13px", fontWeight: 700, color: "#cbd5e1", display: "flex", alignItems: "center", gap: "6px" }}>
+          <span>🎯</span><span>الأيقونات المتحركة</span>
+        </div>
+        <p style={{ fontSize: "9px", color: "#cbd5e1", opacity: 0.9, margin: "2px 0 0" }}>مرّر للبحث والإضافة والتخصيص ←</p>
+      </div>
+      {icons.length > 0 && (
+        <span style={{ fontSize: "11px", fontWeight: 700, color: "#000", background: "#cbd5e1", borderRadius: "10px", padding: "1px 8px", flexShrink: 0 }}>{icons.length}</span>
+      )}
+    </div>
+  );
+
   return (
-    <details className="sidebar-accordion acc-indigo">
-      <summary>🎯 الأيقونات المتحركة</summary>
-      <div className="accordion-content">
+    <HoverFlyout trigger={trigger} active side="left" accent="#cbd5e1" title="الأيقونات المتحركة" icon="🎯" width={300} closeDelay={450} rowStyle={{ marginBottom: "8px" }}>
+      <div>
         <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
-          <button className="btn btn-sm" disabled={aiBusy} onClick={aiPropose} style={{ flex: 1, fontSize: 11 }}>
+          <button className="btn btn-sm" disabled={aiBusy} onClick={aiPropose} data-credit-cost={CREDIT_COSTS.icons} style={{ flex: 1, fontSize: 11 }}>
             {aiBusy ? "..." : "✨ اقتراح AI"}
           </button>
         </div>
@@ -236,9 +296,13 @@ function IconsAccordion({ project, setProject, projectId, toast }) {
                           onChange={(e) => updateIcon(ic.id, { size: parseInt(e.target.value) || 100 })}
                           style={{ width: 38, fontSize: 9, padding: "1px 3px", background: "rgba(255,255,255,0.06)", border: "1px solid var(--border)", borderRadius: 3, color: "var(--text-primary)" }} />
                       </label>
-                      <input type="color" value={ic.color || "#ffffff"}
-                        onChange={(e) => updateIcon(ic.id, { color: e.target.value })}
-                        style={{ width: 22, height: 18, border: "none", padding: 0, cursor: "pointer", background: "transparent" }} />
+                      {/* لون بأسماء (بدل منتقي اللون الخام). الأيقونات الملوّنة
+                          أصلاً تحمل لوحتها فلا يظهر لها اختيار لون. */}
+                      {isColoredSet(ic.iconName) ? (
+                        <span style={{ fontSize: 9, color: "var(--text-tertiary)" }}>🎨 ملوّنة أصلاً</span>
+                      ) : (
+                        <NamedColorSelect value={ic.color || "#ffffff"} onChange={(hex) => updateIcon(ic.id, { color: hex })} />
+                      )}
                     </div>
                   </div>
                   <button
@@ -252,12 +316,154 @@ function IconsAccordion({ project, setProject, projectId, toast }) {
           </>
         )}
       </div>
-    </details>
+    </HoverFlyout>
   );
 }
 
-function SettingsSidebar({ project, setProject, projectId, captionStyle, setCaptionStyle, headlineYPosition, setHeadlineYPosition, headlineXPosition, setHeadlineXPosition, headlineScale, setHeadlineScale, headlineStyle, setHeadlineStyle, fontId, setFontId, logoUrl, setLogoUrl, logoPosition, setLogoPosition, toast, colorSettings, setColorSettings }) {
+// خانة الشعار: زر ＋ رفع ظاهر بدون شعار؛ ومع وجوده صف يعرضه والتخصيص (موضع/حذف)
+// ينبثق يمين الصف عند الهوفر (نفس نظام الأوتو زوم لكن على اليمين).
+function LogoField({ logoUrl, setLogoUrl, logoPosition, setLogoPosition, projectId, toast, refreshProject }) {
+  const uploadLogo = async (file) => {
+    if (!file) return;
+    const formData = new FormData();
+    formData.append("file", file);
+    formData.append("projectId", projectId);
+    try {
+      const res = await fetch("/api/project/upload-logo", { method: "POST", body: formData });
+      const data = await res.json();
+      if (data.filename) {
+        setLogoUrl(`/api/video?id=${projectId}&type=file&filename=${data.filename}`);
+        toast.success("تم رفع الشعار!");
+        if (refreshProject) refreshProject();
+      } else { throw new Error(data.error || "فشل الرفع"); }
+    } catch (err) {
+      setLogoUrl(URL.createObjectURL(file));
+      toast.info("الشعار معروض محلياً (قد لا يظهر بالرندر)");
+    }
+  };
+
+  // بلا شعار → زر ＋ رفع ظاهر (لا شيء مخفيّ).
+  if (!logoUrl) {
+    return (
+      <label
+        className="btn btn-sm btn-secondary"
+        style={{ width: "100%", fontSize: "12px", cursor: "pointer", textAlign: "center", display: "flex", alignItems: "center", justifyContent: "center", gap: "6px", padding: "10px", marginBottom: "10px", border: "1px dashed var(--border)" }}
+      >
+        <span style={{ fontSize: "15px" }}>＋</span> رفع شعار (Logo)
+        <input type="file" accept="image/*" style={{ display: "none" }} onChange={(e) => uploadLogo(e.target.files?.[0])} />
+      </label>
+    );
+  }
+
+  // مع شعار → صف يعرضه + قائمة تخصيص يمين الصف عند الهوفر.
+  const trigger = (
+    <div style={{
+      display: "flex", alignItems: "center", gap: "8px", padding: "8px 10px", marginBottom: "10px",
+      background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.16)", borderRadius: "8px",
+    }}>
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src={logoUrl} alt="logo" style={{ width: "34px", height: "34px", objectFit: "contain", borderRadius: "6px", border: "1px solid var(--border)", background: "rgba(0,0,0,0.2)" }} />
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ fontSize: "12px", fontWeight: 700, color: "#cbd5e1" }}>🏷️ الشعار</div>
+        <div style={{ fontSize: "9px", color: "#cbd5e1", opacity: 0.9 }}>مرّر للتخصيص →</div>
+      </div>
+    </div>
+  );
+
+  return (
+    <HoverFlyout trigger={trigger} active side="right" accent="#cbd5e1" title="الشعار" icon="🏷️" width={200}>
+      <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+        <div style={{ fontSize: "10px", color: "var(--text-tertiary)" }}>موضع الشعار</div>
+        <div style={{ display: "flex", gap: "4px" }}>
+          <button className={`btn-mini ${logoPosition === "top-right" ? "active" : ""}`} onClick={() => setLogoPosition("top-right")}>↗ يمين فوق</button>
+          <button className={`btn-mini ${logoPosition === "top-left" ? "active" : ""}`} onClick={() => setLogoPosition("top-left")}>↖ يسار فوق</button>
+        </div>
+        <label className="btn btn-sm btn-secondary" style={{ fontSize: "10px", cursor: "pointer", textAlign: "center" }}>
+          🔄 استبدال الشعار
+          <input type="file" accept="image/*" style={{ display: "none" }} onChange={(e) => uploadLogo(e.target.files?.[0])} />
+        </label>
+        <button onClick={() => setLogoUrl(null)} style={{ fontSize: "11px", color: "#ef4444", background: "rgba(239,68,68,0.1)", border: "1px solid rgba(239,68,68,0.3)", borderRadius: "6px", cursor: "pointer", padding: "6px" }}>🗑️ حذف الشعار</button>
+      </div>
+    </HoverFlyout>
+  );
+}
+
+// ستايل الكابشن: خيارات مصغّرة، ومرور الماوس على أي خيار يفتح معاينة فيديو على
+// اليسار تُظهر شكل ظهور الكابشن الحقيقي بهذا الستايل (مثل معاينة مكتبة الموشن).
+function CaptionStylePicker({ captionStyle, setCaptionStyle, projectId }) {
+  const { t: tI18n } = useEditorLang();
+  const [hover, setHover] = useState(null); // { id, left, top }
+  const showHover = (id, e) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    const W = 180, H = 320, gap = 10;
+    let left = r.left - W - gap;            // يسار الخيار
+    if (left < 8) left = Math.min(r.right + gap, window.innerWidth - W - 8);
+    const top = Math.max(8, Math.min(r.top, window.innerHeight - H - 8));
+    setHover({ id, left, top });
+  };
+  const hoverStyle = hover && CAPTION_STYLES.find((s) => s.id === hover.id);
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: "5px" }}>
+      {CAPTION_STYLES.map((style) => {
+        const sel = captionStyle === style.id;
+        return (
+          <div
+            key={style.id}
+            onClick={() => setCaptionStyle(style.id)}
+            onMouseEnter={(e) => showHover(style.id, e)}
+            onMouseLeave={() => setHover((h) => (h?.id === style.id ? null : h))}
+            title="مرّر الماوس للمعاينة"
+            style={{
+              display: "flex", alignItems: "center", gap: "8px", cursor: "pointer",
+              padding: "6px 8px", borderRadius: "7px",
+              background: sel ? "rgba(255,255,255,0.12)" : "rgba(255,255,255,0.03)",
+              border: `1px solid ${sel ? "var(--accent)" : "var(--border)"}`,
+            }}
+          >
+            <div style={{ width: "40px", height: "26px", borderRadius: "4px", background: "#111", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, overflow: "hidden" }}>
+              <span style={{ background: style.preview.bg, color: style.preview.color, borderRadius: style.preview.radius, padding: "1px 3px", fontSize: "6px", fontWeight: style.preview.bold ? 700 : 400, textShadow: style.preview.shadow ? "0 1px 3px rgba(0,0,0,0.9)" : "none", whiteSpace: "nowrap" }}>مثال</span>
+            </div>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              {/* الاسم من القاموس فيتبدّل مع لغة الواجهة. الوصف حُذف بطلب
+                  المستخدم — المعاينة الحيّة بالهوفر تشرح الستايل أفضل من سطر نص. */}
+              <div style={{ fontSize: "12px", fontWeight: 700, color: "var(--text-primary)" }}>{tI18n.captions[style.id] || style.name}</div>
+            </div>
+            {sel && <span style={{ color: "var(--accent)", fontSize: "12px" }}>✓</span>}
+          </div>
+        );
+      })}
+
+      {/* معاينة hover — إطار 9:16 يسار الخيار يشغّل الكابشن الحقيقي بهذا الستايل */}
+      {hoverStyle && projectId && (
+        <div style={{ position: "fixed", left: hover.left, top: hover.top, width: "180px", height: "320px", zIndex: 9999, borderRadius: "10px", overflow: "hidden", boxShadow: "0 16px 50px rgba(0,0,0,0.65)", border: "1px solid rgba(255,255,255,0.25)", background: "#111", pointerEvents: "none" }}>
+          <iframe key={hoverStyle.id} src={`/api/project/caption-layer?id=${projectId}&style=${hoverStyle.id}&loop=1`} title={tI18n.captions[hoverStyle.id] || hoverStyle.name}
+            style={{ width: "100%", height: "100%", border: "none", background: "#111" }} />
+          <div style={{ position: "absolute", bottom: 0, left: 0, right: 0, background: "rgba(0,0,0,0.6)", color: "#fff", fontSize: "10px", fontWeight: 700, textAlign: "center", padding: "3px 0", direction: "rtl" }}>{tI18n.captions[hoverStyle.id] || hoverStyle.name}</div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SettingsSidebar({ project, setProject, projectId, captionStyle, setCaptionStyle, captionTick, setCaptionTick, captionYPosition, setCaptionYPosition, captionScale, setCaptionScale, captionBlend, setCaptionBlend, hlText, setHlText, hlBg, setHlBg, headlineYPosition, setHeadlineYPosition, headlineXPosition, setHeadlineXPosition, headlineScale, setHeadlineScale, headlineStyle, setHeadlineStyle, fontId, setFontId, logoUrl, setLogoUrl, logoPosition, setLogoPosition, toast, colorSettings, setColorSettings }) {
+  const { t: tI18n } = useEditorLang();
   const refreshProject = () => fetch(`/api/project?id=${projectId}`).then(r => r.json()).then(setProject).catch(() => {});
+
+  // #3: طبّق انتقالة واحدة على كل لقطات البي رول/السبلت دفعة وحدة (تُحفظ في
+  // motionCodes[i].transition — نفس الحقل الذي تقرأه المعاينة والرندر).
+  const applyGlobalTransition = async (trId) => {
+    const codes = project?.motionCodes || [];
+    const targets = codes.map((m, i) => ({ m, i })).filter(({ m }) => m.type === "broll" || m.type === "split");
+    if (!targets.length) { toast?.error?.("لا توجد لقطات بي رول/سبلت"); return; }
+    setProject({ ...project, motionCodes: codes.map((m) => (m.type === "broll" || m.type === "split") ? { ...m, transition: trId } : m) });
+    try {
+      await Promise.all(targets.map(({ i }) =>
+        fetch("/api/project/update-broll", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ projectId, motionIndex: i, transition: trId }) })
+      ));
+      toast?.success?.(`الانتقالة على الكل (${targets.length}): ${TRANSITIONS.find((t) => t.id === trId)?.label || trId}`);
+    } catch { toast?.error?.("فشل تطبيق الانتقالة"); }
+  };
 
   const headlineText = project.headlines?.[0] || "العنوان";
 
@@ -311,24 +517,175 @@ function SettingsSidebar({ project, setProject, projectId, captionStyle, setCapt
   return (
     <div>
       <details className="sidebar-accordion acc-green" open>
-        <summary>📝 شكل النص المتحرك (الكابشن)</summary>
+        <summary>{tI18n.sections.captionStyle}</summary>
         <div className="accordion-content">
-          <div className="caption-styles" style={{ marginBottom: "8px" }}>
-            {CAPTION_STYLES.map((style) => (
-              <div key={style.id} className={`caption-style-option ${captionStyle === style.id ? "selected" : ""}`} onClick={() => setCaptionStyle(style.id)}>
-                <div className="caption-preview">
-                  <span style={{ background: style.preview.bg, color: style.preview.color, borderRadius: style.preview.radius, padding: style.preview.padding, fontSize: style.preview.fontSize, fontWeight: style.preview.bold ? 700 : 400, textShadow: style.preview.shadow ? "0 2px 6px rgba(0,0,0,0.8)" : "none" }}>مثال</span>
-                </div>
-                <div className="caption-style-info"><h4>{style.name}</h4><p>{style.desc}</p></div>
+          <CaptionStylePicker captionStyle={captionStyle} setCaptionStyle={setCaptionStyle} projectId={projectId} />
+          {/* تك الكابشن — تحت اختيار الستايل مباشرة. مخفي مع نتفليكس (نصّه يظهر
+              كسطر كامل بلا حركة كلمة-بكلمة، فالتك بلا معنى هناك).
+              مفتاح تشغيل + قائمة منسدلة تظهر عند التفعيل فقط (طلب المستخدم).
+              القيمة معرّف صوت لا bool؛ والمشاريع القديمة تخزّن true ⇒ تُقرأ tick1.
+              الأصوات الثلاثة بنفس المستوى (0.25) — الاختلاف بالطابع لا بالعلوّ. */}
+          {captionStyle !== "netflix" && (() => {
+            const cur = captionTick === true ? "tick1" : (captionTick || "");
+            const play = (id) => {
+              const o = CAPTION_TICK_SOUNDS[id];
+              if (!o) return;
+              try { const a = new Audio(sfxUrl(o.file)); a.volume = o.volume; a.play().catch(() => {}); } catch {}
+            };
+            return (
+              <div style={{ marginTop: "10px" }}>
+                <label style={{
+                  display: "flex", alignItems: "center", gap: "8px",
+                  padding: "8px 10px", background: "var(--bg-tertiary, #1a1a1a)",
+                  borderRadius: "6px", cursor: "pointer", border: "1px solid var(--border, #2a2a2a)",
+                }}>
+                  <input
+                    type="checkbox"
+                    checked={!!captionTick}
+                    onChange={(e) => setCaptionTick(e.target.checked ? "tick1" : false)}
+                    style={{ accentColor: "#cbd5e1", cursor: "pointer", width: "14px", height: "14px" }}
+                  />
+                  <span style={{ fontSize: "12px", fontWeight: 600 }}>🔊 صوت تك مع الكابشن</span>
+                </label>
+
+                {captionTick && (
+                  <div style={{ display: "flex", alignItems: "center", gap: "6px", margin: "8px 2px 0" }}>
+                    <select
+                      value={cur}
+                      onChange={(e) => setCaptionTick(e.target.value)}
+                      style={{
+                        flex: 1, fontSize: "11.5px", padding: "6px 8px",
+                        background: "rgba(255,255,255,0.06)", color: "var(--text-primary)",
+                        border: "1px solid var(--border, #2a2a2a)", borderRadius: "5px", cursor: "pointer",
+                      }}
+                    >
+                      {Object.values(CAPTION_TICK_SOUNDS).map((o) => (
+                        <option key={o.id} value={o.id}>{o.label}</option>
+                      ))}
+                    </select>
+                    <button
+                      type="button" title="استمع للصوت المختار"
+                      onClick={() => play(cur)}
+                      style={{
+                        background: "rgba(255,255,255,0.06)", border: "1px solid var(--border, #2a2a2a)",
+                        borderRadius: "5px", cursor: "pointer", color: "var(--text-primary)",
+                        fontSize: "12px", padding: "5px 9px", lineHeight: 1,
+                      }}
+                    >▶</button>
+                  </div>
+                )}
+
+                {captionTick && (
+                  <p style={{ fontSize: "10px", color: "var(--text-secondary)", margin: "6px 2px 0", lineHeight: 1.5 }}>
+                    {captionStyle === "dialogue" ? "تك مع ظهور كل جملة." : "تك مع ظهور كل كلمة."}
+                  </p>
+                )}
               </div>
-            ))}
+            );
+          })()}
+          {/* وضع الدمج (Composite) — لكل الأنماط عدا «هايلايت» و«نتفليكس»:
+              لهما خلفية صلبة والدمج يقلبها لعكسها فيضيع المقصود منهما. */}
+          {captionStyle !== "highlight" && captionStyle !== "netflix" && (
+            <label style={{
+              display: "flex", alignItems: "center", gap: "8px", marginTop: "12px",
+              padding: "8px 10px", background: "var(--bg-tertiary, #1a1a1a)",
+              borderRadius: "6px", cursor: "pointer", border: "1px solid var(--border, #2a2a2a)",
+            }}>
+              <input
+                type="checkbox"
+                checked={!!captionBlend}
+                onChange={(e) => setCaptionBlend?.(e.target.checked ? "difference" : "")}
+                style={{ accentColor: "#cbd5e1", cursor: "pointer", width: "14px", height: "14px" }}
+              />
+              <span style={{ fontSize: "12px", fontWeight: 600, flex: 1 }}>🎛️ وضع الدمج (Difference)</span>
+            </label>
+          )}
+          {captionStyle !== "highlight" && captionStyle !== "netflix" && captionBlend && (
+            <p style={{ fontSize: "10px", color: "var(--text-secondary)", margin: "6px 2px 0", lineHeight: 1.5 }}>
+              النص يطرح ألوان ما خلفه — يظهر عكس لون الخلفية تلقائياً.
+            </p>
+          )}
+
+          {/* ألوان «هايلايت» — تظهر مع هذا النمط فقط. الافتراضي أسود على أبيض. */}
+          {captionStyle === "highlight" && (
+            <div style={{ marginTop: "12px", display: "grid", gap: "6px" }}>
+              {[
+                { label: "لون الخط", val: hlText ?? "#000000", set: setHlText, def: "#000000" },
+                { label: "لون الهايلايت", val: hlBg ?? "#ffffff", set: setHlBg, def: "#ffffff" },
+              ].map((row) => (
+                <div key={row.label} style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                  <span style={{ fontSize: "11.5px", fontWeight: 600, flex: 1 }}>{row.label}</span>
+                  <span style={{
+                    width: 16, height: 16, borderRadius: 3, background: row.val,
+                    border: "1px solid var(--border, #2a2a2a)", flexShrink: 0,
+                  }} />
+                  <NamedColorSelect value={row.val} onChange={(v) => row.set?.(v)} />
+                  {row.val.toLowerCase() !== row.def && (
+                    <button type="button" onClick={() => row.set?.(row.def)}
+                      style={{ background: "transparent", border: "none", color: "var(--text-secondary)", cursor: "pointer", fontSize: "9px", textDecoration: "underline" }}>
+                      إرجاع
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* حجم الكابشن — بجانب التحريك. يُطبَّق كـscale على غلاف السطر في
+              caption-layer فيكبر النص وخلفيته معاً لكل الأنماط الستة. */}
+          <div style={{ marginTop: "12px" }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "4px" }}>
+              <span style={{ fontSize: "12px", fontWeight: 600 }}>🔡 حجم الكابشن</span>
+              <span style={{ fontSize: "10px", color: "var(--text-secondary)" }}>
+                {Math.round((captionScale ?? 1) * 100)}%
+              </span>
+            </div>
+            <input
+              type="range" min={60} max={180} step={5}
+              value={Math.round((captionScale ?? 1) * 100)}
+              onChange={(e) => setCaptionScale?.(parseInt(e.target.value, 10) / 100)}
+              style={{ width: "100%", accentColor: "#cbd5e1", cursor: "pointer" }}
+            />
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: "9px", color: "var(--text-secondary)", marginTop: "2px" }}>
+              <span>أصغر</span>
+              <button type="button" onClick={() => setCaptionScale?.(1)}
+                style={{ background: "transparent", border: "none", color: "var(--text-secondary)", cursor: "pointer", fontSize: "9px", textDecoration: "underline" }}>
+                إرجاع
+              </button>
+              <span>أكبر</span>
+            </div>
+          </div>
+
+          {/* موضع الكابشن عمودياً — يخدم كل الأنماط من مكان واحد (captionY في
+              caption-layer)، فالمعاينة والرندر يتحركان معاً. */}
+          <div style={{ marginTop: "12px" }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "4px" }}>
+              <span style={{ fontSize: "12px", fontWeight: 600 }}>↕️ موضع الكابشن</span>
+              <span style={{ fontSize: "10px", color: "var(--text-secondary)" }}>
+                {(captionYPosition || 0) === 0 ? "افتراضي" : `${captionYPosition > 0 ? "+" : ""}${captionYPosition}`}
+              </span>
+            </div>
+            <input
+              type="range" min={-20} max={40} step={1}
+              value={captionYPosition || 0}
+              onChange={(e) => setCaptionYPosition?.(parseInt(e.target.value, 10))}
+              style={{ width: "100%", accentColor: "#cbd5e1", cursor: "pointer" }}
+            />
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: "9px", color: "var(--text-secondary)", marginTop: "2px" }}>
+              <span>أسفل</span>
+              <button type="button" onClick={() => setCaptionYPosition?.(0)}
+                style={{ background: "transparent", border: "none", color: "var(--text-secondary)", cursor: "pointer", fontSize: "9px", textDecoration: "underline" }}>
+                إرجاع
+              </button>
+              <span>أعلى</span>
+            </div>
           </div>
         </div>
       </details>
       
       {/* Font Selector — applies to caption + headline */}
       <details className="sidebar-accordion acc-blue">
-        <summary>🔤 الخط (للكابشن والهدلاين)</summary>
+        <summary>{tI18n.sections.font}</summary>
         <div className="accordion-content">
           <p style={{ fontSize: "11px", color: "var(--text-secondary)", marginBottom: "8px" }}>
             الخط الحالي: <strong style={{ fontFamily: currentFont.family }}>{currentFont.name}</strong>
@@ -401,56 +758,18 @@ function SettingsSidebar({ project, setProject, projectId, captionStyle, setCapt
       </details>
 
       {/* ف٥: أقسام العنوان (النص/الموضع/الحجم/الستايل) انتقلت إلى تبويب «الهوك». */}
-      <div style={{ padding: "10px 12px", fontSize: "11px", color: "var(--text-tertiary)", background: "rgba(124,58,237,0.06)", border: "1px solid rgba(124,58,237,0.2)", borderRadius: "8px", margin: "4px 0" }}>
-        📰 إعدادات العنوان (الهدلاين) صارت في تبويب <strong style={{ color: "#a78bfa" }}>🪝 الهوك</strong>.
+      <div style={{ padding: "10px 12px", fontSize: "11px", color: "var(--text-tertiary)", background: "rgba(255,255,255,0.04)", border: "1px solid var(--border)", borderRadius: "8px", margin: "4px 0" }}>
+        📰 إعدادات العنوان (الهدلاين) صارت في تبويب <strong style={{ color: "var(--text-primary)" }}>🪝 الهوك</strong>.
       </div>
 
       
-      {/* Logo Upload */}
-      <details className="sidebar-accordion acc-teal">
-        <summary>🏷️ الشعار (Logo)</summary>
-        <div className="accordion-content">
-          <div style={{ display: "flex", gap: "8px", alignItems: "center", marginBottom: "8px" }}>
-            {logoUrl ? (
-              <div style={{ display: "flex", alignItems: "center", gap: "8px", flex: 1 }}>
-                <img src={logoUrl} alt="logo" style={{ width: "40px", height: "40px", objectFit: "contain", borderRadius: "6px", border: "1px solid var(--border)" }} />
-                <button onClick={() => setLogoUrl(null)} style={{ fontSize: "10px", color: "var(--error)", background: "none", border: "none", cursor: "pointer" }}>حذف</button>
-              </div>
-            ) : (
-              <label className="btn btn-sm btn-secondary" style={{ flex: 1, fontSize: "11px", cursor: "pointer", textAlign: "center" }}>
-                📁 رفع شعار
-                <input type="file" accept="image/*" style={{display:"none"}} onChange={async (e) => {
-                  const file = e.target.files?.[0];
-                  if (!file) return;
-                  const formData = new FormData();
-                  formData.append("file", file);
-                  formData.append("projectId", projectId);
-                  try {
-                    const res = await fetch("/api/project/upload-logo", { method: "POST", body: formData });
-                    const data = await res.json();
-                    if (data.filename) {
-                      setLogoUrl(`/api/video?id=${projectId}&type=file&filename=${data.filename}`);
-                      toast.success("تم رفع الشعار!");
-                      if (refreshProject) refreshProject();
-                    } else {
-                      throw new Error(data.error || "فشل الرفع");
-                    }
-                  } catch (err) {
-                    setLogoUrl(URL.createObjectURL(file));
-                    toast.info("الشعار معروض محلياً (قد لا يظهر بالرندر)");
-                  }
-                }} />
-              </label>
-            )}
-          </div>
-          {logoUrl && (
-            <div style={{ display: "flex", gap: "4px" }}>
-              <button className={`btn-mini ${logoPosition === "top-right" ? "active" : ""}`} onClick={() => setLogoPosition("top-right")}>↗ يمين فوق</button>
-              <button className={`btn-mini ${logoPosition === "top-left" ? "active" : ""}`} onClick={() => setLogoPosition("top-left")}>↖ يسار فوق</button>
-            </div>
-          )}
-        </div>
-      </details>
+      {/* الشعار (Logo) — بلا أكورديون. بدون شعار: زر ＋ رفع ظاهر. مع وجود شعار:
+          صف يعرضه، والتخصيص (الموضع/الحذف) ينبثق على اليمين عند مرور الماوس. */}
+      <LogoField
+        logoUrl={logoUrl} setLogoUrl={setLogoUrl}
+        logoPosition={logoPosition} setLogoPosition={setLogoPosition}
+        projectId={projectId} toast={toast} refreshProject={refreshProject}
+      />
 
       
       {/* Color Correction — Professional */}
@@ -462,7 +781,7 @@ function SettingsSidebar({ project, setProject, projectId, captionStyle, setCapt
 
       {colorSettings && setColorSettings && (
         <details className="sidebar-accordion acc-indigo">
-          <summary>🎨 Color Grading</summary>
+          <summary>{tI18n.sections.colorGrading}</summary>
           <div className="accordion-content">
             {/* Audit (May 2026):
                 The previous panel had 8 controls but only ~half affected the
@@ -537,6 +856,23 @@ function SettingsSidebar({ project, setProject, projectId, captionStyle, setCapt
           </div>
         </details>
       )}
+
+      {/* #3: انتقالة موحّدة تُطبّق على كل لقطات البي رول/السبلت دفعة واحدة */}
+      <details style={{ marginBottom: "10px" }}>
+        <summary style={{ cursor: "pointer", fontSize: "12px", fontWeight: 700, padding: "8px 0" }}>{tI18n.sections.transition}</summary>
+        <div style={{ padding: "4px 0" }}>
+          <div style={{ fontSize: "10px", color: "var(--text-tertiary)", marginBottom: "8px", lineHeight: 1.5 }}>اختر انتقالة تُطبَّق على <b>كل</b> لقطات البي رول/السبلت دفعة وحدة.</div>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "5px" }}>
+            {TRANSITIONS.map((tr) => (
+              <button key={tr.id} className="btn btn-sm btn-secondary"
+                onClick={() => applyGlobalTransition(tr.id)}
+                style={{ fontSize: "10px", padding: "6px 4px", textAlign: "center" }}>
+                {tr.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </details>
     </div>
   );
 }

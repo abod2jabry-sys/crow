@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { serverError } from "@/lib/api-error";
 
 export const dynamic = "force-dynamic";
 
@@ -77,7 +78,7 @@ export async function POST(request) {
     if (body.page) url.searchParams.set("page", String(body.page));
     return GET(new Request(url.toString(), { headers: request.headers }));
   } catch (e) {
-    return NextResponse.json({ error: e.message }, { status: 500 });
+    return serverError("project/search-stock", e);
   }
 }
 
@@ -144,6 +145,6 @@ export async function GET(request) {
       hasMore: (data.total_results || 0) > parseInt(page) * 12,
     });
   } catch (err) {
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return serverError("project/search-stock", err);
   }
 }

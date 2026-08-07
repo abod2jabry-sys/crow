@@ -20,10 +20,43 @@
 //   →  { results: [{ url, thumbnail, title, source, width, height, attribution }] }
 
 import { NextResponse } from "next/server";
+import { serverError } from "@/lib/api-error";
+import { claudeChat } from "@/lib/claude";
 
 export const dynamic = "force-dynamic";
 
 const isArabic = (s) => /[؀-ۿ]/.test(s || "");
+
+// ترجمة دلالية للاستعلام العربي → كلمات بحث إنجليزية ملموسة.
+// Pexels/Commons لا يفهمان العربي إطلاقاً، والقاموس أدناه يغطّي العلامات
+// التجارية فقط — فبحث «تسويق» أو «مونتاج» كان يرجع نتائج عشوائية/فاضية.
+// الـAI يعيد صياغة المعنى لمشهد بصري ملموس (طلب المستخدم: «يفهمها ويترجمها
+// ويبحث على أساسها … حتى لو أعاد صياغة الجملة»).
+const trCache = new Map(); // q → { english, isConcept }
+async function arabicToEnglishKeywords(q) {
+  if (!isArabic(q) || !process.env.ANTHROPIC_API_KEY) return null;
+  const key = q.trim();
+  if (trCache.has(key)) return trCache.get(key);
+  try {
+    const text = await claudeChat(
+      `Convert this Arabic search phrase into an English STOCK-PHOTO query.\n` +
+      `Return JSON ONLY: { "keywords": "<2-4 English words>", "kind": "concept" | "entity" }\n` +
+      `- keywords: describe a filmable SCENE (concrete nouns + setting), not abstract ideas.\n` +
+      `- Expand concepts into their visual form: "تسويق" → "marketing campaign meeting", "مونتاج" → "video editing timeline screen", "إنتاجية" → "focused man working desk".\n` +
+      `- kind = "entity" ONLY for a real named brand/person/place (then keywords = that proper name in English). Otherwise "concept".\n` +
+      `Arabic: "${key}"`,
+      { temperature: 0.1, max_tokens: 80 }
+    );
+    const m = (text || "").match(/\{[\s\S]*\}/);
+    if (!m) return null;
+    const j = JSON.parse(m[0]);
+    const kw = String(j.keywords || "").trim();
+    if (!kw || isArabic(kw)) return null;
+    const out = { english: kw, isConcept: j.kind !== "entity" };
+    trCache.set(key, out);
+    return out;
+  } catch { return null; }
+}
 
 // Bypass Next.js fetch cache + add a small retry. The user reported flaky
 // results — running the same query twice returned different top hits
@@ -360,7 +393,10 @@ function expandQuery(q) {
 // "logo" and racked up the same +5 title-match boost as a real Wikipedia
 // portrait. Wikipedia/Commons base scores raised so a strong-name match
 // at those sources outranks any Pexels generic.
-function scoreHit(item, q, latin) {
+// isConcept: بحث مفهوم/مشهد («تسويق»، «مونتاج») لا كيان مسمّى («ستيف جوبز»).
+// للمفاهيم تُقلب الأفضلية: صور الستوك (Pexels) هي المناسبة، وويكيبيديا/كومنز
+// تعطي شعارات وصور أشخاص عشوائية. للكيانات يبقى الانحياز الأصلي كما هو.
+function scoreHit(item, q, latin, isConcept = false) {
   let s = 0;
   const title = (item.title || "").toLowerCase();
   const qLower = q.toLowerCase();
@@ -372,18 +408,31 @@ function scoreHit(item, q, latin) {
   // Commons results — which never contain Arabic — could never win and
   // a wrong-Claude (Monet) page beat the actual Claude AI logo.
   if (title.includes(qLower)) s += 8;
-  else if (latinLower && title.includes(latinLower.split(" ")[0])) s += 6;
-  // Big source bias: Wikipedia and Commons are CURATED, Pexels is generic.
-  if (item.source.startsWith("wikipedia")) s += 12;
-  if (item.source === "commons") {
-    s += 10;
-    if (/screenshot|logo|icon/.test(title)) s += 5; // app screenshots/logos
+  else if (latinLower) {
+    // كل كلمات الترجمة (لا الأولى فقط) — «marketing campaign meeting» يطابق
+    // عنواناً فيه "campaign" أو "meeting" أيضاً.
+    const toks = latinLower.split(/\s+/).filter((w) => w.length > 3);
+    const hits = toks.filter((w) => title.includes(w)).length;
+    if (hits) s += Math.min(6, 3 + hits * 1.5);
   }
-  if (item.source === "pexels") {
-    s += 0;
-    // Pexels needs a STRONG title match to be considered relevant for a
-    // named-entity query. Without title match it's just stock decoration.
-    if (!title.includes(qLower)) s -= 3;
+  if (isConcept) {
+    // مفهوم/مشهد → الستوك أنسب؛ ويكيبيديا/كومنز غالباً شعار أو شخص عشوائي.
+    if (item.source === "pexels") s += 12;
+    if (item.source.startsWith("wikipedia")) s += 1;
+    if (item.source === "commons") s += 0;
+  } else {
+    // Big source bias: Wikipedia and Commons are CURATED, Pexels is generic.
+    if (item.source.startsWith("wikipedia")) s += 12;
+    if (item.source === "commons") {
+      s += 10;
+      if (/screenshot|logo|icon/.test(title)) s += 5; // app screenshots/logos
+    }
+    if (item.source === "pexels") {
+      s += 0;
+      // Pexels needs a STRONG title match to be considered relevant for a
+      // named-entity query. Without title match it's just stock decoration.
+      if (!title.includes(qLower)) s -= 3;
+    }
   }
   if ((item.width || 0) >= 800) s += 1;
   return s;
@@ -402,6 +451,15 @@ export async function GET(request) {
   // English-titled results can rank for Arabic queries.
   const latinFromDict = ARABIC_TO_LATIN_BRANDS[q.trim()] || ARABIC_TO_LATIN_BRANDS[q.trim().normalize("NFC")] || "";
 
+  // ترجمة دلالية بالـAI للاستعلام العربي غير المُغطّى بالقاموس («تسويق»،
+  // «مونتاج»…). النتيجة الإنجليزية هي التي تُغذّي Pexels (لا يفهم العربي)
+  // وتُضاف كـvariant لويكيبيديا/كومنز.
+  const tr = latinFromDict ? null : await arabicToEnglishKeywords(q);
+  const aiEnglish = tr?.english || null;
+  // مفهوم = ترجمة الـAI صنّفته concept، أو استعلام إنجليزي عادي بلا قاموس علامة.
+  const isConceptQuery = tr ? tr.isConcept : (!latinFromDict && !isArabic(q));
+  if (aiEnglish && !variants.includes(aiEnglish)) variants.push(aiEnglish);
+
   // Run Wikipedia + Commons + Pexels lookups serially with light delays
   // so Wikipedia's rate limiter doesn't drop calls. Each individual call
   // is cached per-(query+lang+source), so repeated lookups across
@@ -412,8 +470,13 @@ export async function GET(request) {
     tasks.push(() => memo(`wiki|${v}|${otherLang}`, () => searchWikipedia(v, otherLang)));
     tasks.push(() => memo(`commons|${v}`, () => searchCommons(v)));
   }
-  const longestVariant = variants.reduce((a, b) => (a.length >= b.length ? a : b));
-  tasks.push(() => memo(`pexels|${longestVariant}|10`, () => searchPexelsPhotos(longestVariant, 10)));
+  // Pexels: استعلام إنجليزي **دائماً** — الترجمة إن وُجدت، وإلا القاموس، وإلا
+  // أطول variant. بحث بالعربي الخام يرجع صفر نتائج (سبب «ما يطلع شي مرتبط»).
+  const pexelsQuery = aiEnglish || latinFromDict
+    || (isArabic(q) ? null : variants.reduce((a, b) => (a.length >= b.length ? a : b)));
+  if (pexelsQuery) {
+    tasks.push(() => memo(`pexels|${pexelsQuery}|12`, () => searchPexelsPhotos(pexelsQuery, 12)));
+  }
 
   // Parallel is fine now that memo() collapses repeated variant calls and
   // safeFetch retries 429s. Serial added too much latency without
@@ -431,7 +494,11 @@ export async function GET(request) {
   }
 
   // Rank by relevance score (best first), then keep `limit`.
-  deduped.sort((a, b) => scoreHit(b, q, latinFromDict) - scoreHit(a, q, latinFromDict));
+  // للاستعلام العربي المترجَم: نمرّر الترجمة كـ"latin" حتى تُقارَن عناوين
+  // النتائج الإنجليزية بها (وإلا لا يطابق أي عنوان النصَّ العربي فيسقط الترتيب
+  // لانحياز المصدر وحده).
+  const scoreLatin = latinFromDict || aiEnglish || "";
+  deduped.sort((a, b) => scoreHit(b, q, scoreLatin, isConceptQuery) - scoreHit(a, q, scoreLatin, isConceptQuery));
 
   return NextResponse.json({
     query: q,
@@ -449,6 +516,6 @@ export async function POST(request) {
     if (body.limit) url.searchParams.set("limit", String(body.limit));
     return GET(new Request(url.toString()));
   } catch (e) {
-    return NextResponse.json({ error: e.message }, { status: 500 });
+    return serverError("project/search-images", e);
   }
 }

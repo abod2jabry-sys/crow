@@ -9,7 +9,10 @@
 // نستخدمه مباشرة (يحترم ضبط المستخدم لنقاط التبديل) بلا إعادة كشف/قص. وإلا
 // ننفّذ التأطير من الصفر عبر الوحدة المشتركة (تنزيل/قص → كشف متكلم → 9:16).
 
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { NextResponse } from "next/server";
+import { serverError } from "@/lib/api-error";
+import { chargeOrDeny } from "@/lib/charge-server";
 import { getSessionUser } from "@/lib/auth";
 import { mkdir, writeFile, readFile, unlink, stat } from "fs/promises";
 import { existsSync } from "fs";
@@ -20,7 +23,7 @@ import { ensureRawSegment, analyzeReframe, buildReframed, FFMPEG, run } from "@/
 export const dynamic = "force-dynamic";
 export const maxDuration = 600;
 
-const podcastDir = (id) => join(process.cwd(), "projects", "podcasts", String(id));
+const podcastDir = (id) => join(PROJECTS_ROOT, "podcasts", String(id));
 const ALLOWED_MODES = ["ai", "split-broll", "broll-only", "split-motion"];
 
 export async function POST(request) {
@@ -40,6 +43,14 @@ export async function POST(request) {
     // المستخدم لنقاط التبديل)؛ وإلا نكتشف من جديد.
     const statePath = join(pdir, `reframe_${clipId}.json`);
     const reframedPath = join(pdir, `reframed_${clipId}.mp4`);
+
+    // بناء الشورت = إعادة تأطير + معالجة ثقيلة → يُخصم على السيرفر.
+    // الخصم مرّة واحدة لكل مقطع: لو الملف المؤطّر موجود أصلاً (تنزيل بعد
+    // فتح بالمحرّر مثلاً) ما نخصم مرّة ثانية على نفس المقطع.
+    if (!existsSync(reframedPath)) {
+      const denied = chargeOrDeny(request, "podcastShort", String(podcastId));
+      if (denied) return denied;
+    }
     const verticalPath = reframedPath;
     const rawSeg = await ensureRawSegment(pdir, meta, clip);
     let buildOpts;
@@ -65,7 +76,7 @@ export async function POST(request) {
 
     // ───── action=editor: إنشاء مشروع عادي (نمط upload/route.js) ─────
     const projectId = uuidv4().split("-")[0];
-    const projectDir = join(process.cwd(), "projects", projectId);
+    const projectDir = join(PROJECTS_ROOT, projectId);
     await mkdir(projectDir, { recursive: true });
     const inputPath = join(projectDir, "input.mp4");
     await run(`"${FFMPEG}" -y -i "${verticalPath}" -c copy -movflags +faststart "${inputPath}"`)
@@ -91,6 +102,6 @@ export async function POST(request) {
     return NextResponse.json({ projectId, fileName });
   } catch (err) {
     console.error("[podcast clip]", err);
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return serverError("podcast/clip", err);
   }
 }

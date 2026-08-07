@@ -2,6 +2,7 @@
 import { memo, useState, useEffect } from "react";
 import TranscriptSidebar from "./TranscriptSidebar";
 import VisualsSidebar from "./VisualsSidebar";
+import MotionLibrarySidebar from "./MotionLibrarySidebar";
 import SettingsSidebar from "./SettingsSidebar";
 import EffectsSidebar from "./EffectsSidebar";
 import ExportPanel from "./ExportPanel";
@@ -9,20 +10,25 @@ import HookSidebar from "./HookSidebar";
 
 const PANEL_TITLES = {
   transcript: "التفريغ والقص",
-  media: "اللقطات والميديا",
+  media: "الميديا",
+  motion: "موشن (قوالب جاهزة)",
   hook: "الهوك (افتتاحية الفيديو)",
-  effects: "الصوت والتأثيرات",
-  settings: "الإعدادات",
+  // «الإعدادات» و«الصوت والتأثيرات» صارا تبويباً واحداً.
+  effects: "الإعدادات والتأثيرات",
+  settings: "الإعدادات والتأثيرات",
   export: "تصدير الفيديو",
 };
 
 function LeftPanel({ activePanel, onClose, panelProps }) {
   // Use a local state to keep the panel content visible while sliding out
   const [internalPanel, setInternalPanel] = useState(activePanel);
-  
+
   useEffect(() => {
     if (activePanel) setInternalPanel(activePanel);
   }, [activePanel]);
+
+  // توافق خلفي: مشاريع محفوظ فيها التبويب القديم "effects" تُفتح على المدمج.
+  const isSettings = activePanel === "settings" || activePanel === "effects";
 
   return (
     <div className={`left-panel ${!activePanel ? 'closed' : ''}`}>
@@ -67,6 +73,17 @@ function LeftPanel({ activePanel, onClose, panelProps }) {
             handleSaveAndRebuild={panelProps.handleSaveAndRebuild}
           />
         )}
+        {activePanel === "motion" && (
+          <MotionLibrarySidebar
+            projectId={panelProps.projectId}
+            project={panelProps.project}
+            setProject={panelProps.setProject}
+            effectiveOriginalTime={panelProps.effectiveOriginalTime}
+            seekTo={panelProps.seekTo}
+            toast={panelProps.toast}
+            handleSaveAndRebuild={panelProps.handleSaveAndRebuild}
+          />
+        )}
         {activePanel === "hook" && (
           <HookSidebar
             hookStyle={panelProps.hookStyle}
@@ -86,47 +103,66 @@ function LeftPanel({ activePanel, onClose, panelProps }) {
             toast={panelProps.toast}
           />
         )}
-        {activePanel === "settings" && (
-          <SettingsSidebar
-            project={panelProps.project}
-            setProject={panelProps.setProject}
-            projectId={panelProps.projectId}
-            captionStyle={panelProps.captionStyle}
-            setCaptionStyle={panelProps.setCaptionStyle}
-            headlineYPosition={panelProps.headlineYPosition}
-            setHeadlineYPosition={panelProps.setHeadlineYPosition}
-            headlineXPosition={panelProps.headlineXPosition}
-            setHeadlineXPosition={panelProps.setHeadlineXPosition}
-            headlineScale={panelProps.headlineScale}
-            setHeadlineScale={panelProps.setHeadlineScale}
-            headlineStyle={panelProps.headlineStyle}
-            setHeadlineStyle={panelProps.setHeadlineStyle}
-            fontId={panelProps.fontId}
-            setFontId={panelProps.setFontId}
-            logoUrl={panelProps.logoUrl}
-            setLogoUrl={panelProps.setLogoUrl}
-            logoPosition={panelProps.logoPosition}
-            setLogoPosition={panelProps.setLogoPosition}
-            toast={panelProps.toast}
-            colorSettings={panelProps.colorSettings}
-            setColorSettings={panelProps.setColorSettings}
-          />
-        )}
-        {activePanel === "effects" && (
-          <EffectsSidebar
-            effectsSettings={panelProps.effectsSettings}
-            setEffectsSettings={panelProps.setEffectsSettings}
-            backgroundOverlay={panelProps.backgroundOverlay}
-            setBackgroundOverlay={panelProps.setBackgroundOverlay}
-            project={panelProps.project}
-            projectId={panelProps.projectId}
-            toast={panelProps.toast}
-          />
+        {isSettings && (
+          <>
+            <SettingsSidebar
+              project={panelProps.project}
+              setProject={panelProps.setProject}
+              projectId={panelProps.projectId}
+              captionStyle={panelProps.captionStyle}
+              setCaptionStyle={panelProps.setCaptionStyle}
+              captionTick={panelProps.captionTick}
+              setCaptionTick={panelProps.setCaptionTick}
+              captionYPosition={panelProps.captionYPosition}
+              setCaptionYPosition={panelProps.setCaptionYPosition}
+              captionScale={panelProps.captionScale}
+              setCaptionScale={panelProps.setCaptionScale}
+              captionBlend={panelProps.captionBlend}
+              setCaptionBlend={panelProps.setCaptionBlend}
+              hlText={panelProps.hlText}
+              setHlText={panelProps.setHlText}
+              hlBg={panelProps.hlBg}
+              setHlBg={panelProps.setHlBg}
+              headlineYPosition={panelProps.headlineYPosition}
+              setHeadlineYPosition={panelProps.setHeadlineYPosition}
+              headlineXPosition={panelProps.headlineXPosition}
+              setHeadlineXPosition={panelProps.setHeadlineXPosition}
+              headlineScale={panelProps.headlineScale}
+              setHeadlineScale={panelProps.setHeadlineScale}
+              headlineStyle={panelProps.headlineStyle}
+              setHeadlineStyle={panelProps.setHeadlineStyle}
+              fontId={panelProps.fontId}
+              setFontId={panelProps.setFontId}
+              logoUrl={panelProps.logoUrl}
+              setLogoUrl={panelProps.setLogoUrl}
+              logoPosition={panelProps.logoPosition}
+              setLogoPosition={panelProps.setLogoPosition}
+              toast={panelProps.toast}
+              colorSettings={panelProps.colorSettings}
+              setColorSettings={panelProps.setColorSettings}
+            />
+            {/* خانات «الصوت والتأثيرات» صارت هنا نفس المكان (بلور/زوم/خلفية/صوت). */}
+            <EffectsSidebar
+              effectsSettings={panelProps.effectsSettings}
+              setEffectsSettings={panelProps.setEffectsSettings}
+              backgroundOverlay={panelProps.backgroundOverlay}
+              setBackgroundOverlay={panelProps.setBackgroundOverlay}
+              project={panelProps.project}
+              setProject={panelProps.setProject}
+              setVideoKey={panelProps.setVideoKey}
+              projectId={panelProps.projectId}
+              toast={panelProps.toast}
+            />
+          </>
         )}
         {activePanel === "export" && (
           <ExportPanel
             projectId={panelProps.projectId}
             captionStyle={panelProps.captionStyle}
+            captionTick={panelProps.captionTick}
+            captionYPosition={panelProps.captionYPosition}
+            hookStyle={panelProps.hookStyle}
+            backgroundOverlay={panelProps.backgroundOverlay}
             headlineYPosition={panelProps.headlineYPosition}
             headlineXPosition={panelProps.headlineXPosition}
             headlineScale={panelProps.headlineScale}

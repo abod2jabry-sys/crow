@@ -1,5 +1,8 @@
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth";
+import { safeVideoExt, safeDisplayName } from "@/lib/upload-safety";
+import { normalizeToMp4 } from "@/lib/video-normalize";
 import { writeFile, mkdir, rename, unlink } from "fs/promises";
 import { existsSync, createWriteStream } from "fs";
 import { join } from "path";
@@ -25,10 +28,21 @@ export async function POST(request) {
     const mode = ALLOWED_MODES.includes(reqMode) ? reqMode : "ai";
     console.log(`[Upload] Starting... Content-Length: ${(contentLength / 1024 / 1024).toFixed(0)}MB`);
 
+    // هذا المسار يحمّل الجسم **كاملاً في الرام** (Buffer.concat) — واجهة الرفع
+    // ما ترسل له إلا الملفات الصغيرة (>8MB تروح لـ/api/upload-chunked)، لكن
+    // بلا سقف صريح يقدر أي عميل يرسل ملفاً بحجم جيجات فيوقع السيرفر بنفاد رام.
+    const MAX_DIRECT_UPLOAD = 128 * 1024 * 1024; // 128MB — أكبر بكثير من قطعة الواجهة
+    if (contentLength > MAX_DIRECT_UPLOAD) {
+      return NextResponse.json(
+        { error: "الملف كبير — حدّث الصفحة وأعد الرفع (الرفع المجزّأ يتكفّل بالملفات الكبيرة)." },
+        { status: 413 }
+      );
+    }
+
     const projectId = uuidv4().split("-")[0];
-    const projectDir = join(process.cwd(), "projects", projectId);
-    if (!existsSync(join(process.cwd(), "projects"))) {
-      await mkdir(join(process.cwd(), "projects"), { recursive: true });
+    const projectDir = join(PROJECTS_ROOT, projectId);
+    if (!existsSync(PROJECTS_ROOT)) {
+      await mkdir(PROJECTS_ROOT, { recursive: true });
     }
     await mkdir(projectDir, { recursive: true });
 
@@ -94,7 +108,8 @@ export async function POST(request) {
       const fileContent = fullBuffer.slice(bodyStart, bodyEnd);
       fileSize = fileContent.length;
 
-      const ext = (fileName.split(".").pop() || "mp4").toLowerCase();
+      // الامتداد يجي من اسم ملف العميل — يُعقَّم قبل بناء المسار وأمر ffmpeg.
+      const ext = safeVideoExt(fileName);
       inputPath = join(projectDir, `input.${ext}`);
       await writeFile(inputPath, fileContent);
 
@@ -121,29 +136,28 @@ export async function POST(request) {
     console.log(`[Upload] Done! File: ${fileName}, Size: ${(fileSize / 1024 / 1024).toFixed(0)}MB`);
 
     // Convert MOV/MKV/etc to browser-compatible MP4 (required for Remotion Player preview)
-    const ext = (fileName.split(".").pop() || "mp4").toLowerCase();
-    if (ext !== "mp4") {
-      const mp4Path = join(projectDir, "input.mp4");
-      console.log(`[Upload] Converting ${ext} → MP4 for browser compatibility...`);
-      try {
-        await execAsync(
-          `ffmpeg -y -i "${inputPath}" -c:v libx264 -preset fast -crf 23 -c:a aac -movflags +faststart "${mp4Path}"`,
-          { env: ENV, timeout: 300000 }
-        );
-        // Remove original, update path
-        await unlink(inputPath);
-        inputPath = mp4Path;
-        console.log(`[Upload] Conversion done!`);
-      } catch (convErr) {
-        console.warn(`[Upload] Conversion failed, keeping original: ${convErr.message}`);
+    // نفس منطق /api/upload-chunked: القرار بالترميز والأبعاد لا بالامتداد،
+    // فلا نعيد ترميز ملف H.264 صالح أصلاً (انظر lib/video-normalize.js).
+    const ext = safeVideoExt(fileName);
+    const normOut = ext === "mp4" ? join(projectDir, "input_norm.mp4") : join(projectDir, "input.mp4");
+    const norm = await normalizeToMp4(inputPath, normOut, { timeoutMs: 300000 });
+    if (norm.mode !== "as-is" && norm.mode !== "failed") {
+      await unlink(inputPath).catch(() => {});
+      if (ext === "mp4") {
+        await rename(normOut, inputPath).catch(() => {});
+      } else {
+        inputPath = join(projectDir, "input.mp4");
       }
+    } else if (norm.mode === "failed" && ext === "mp4") {
+      await unlink(normOut).catch(() => {});
     }
+    console.log(`[Upload] تحضير الفيديو: ${norm.mode} في ${(norm.ms / 1000).toFixed(0)}ث`);
 
     const finalExt = inputPath.endsWith(".mp4") ? "mp4" : ext;
     const meta = {
       id: projectId,
       ownerId: getSessionUser(request)?.id || null,
-      fileName,
+      fileName: safeDisplayName(fileName),
       fileSize,
       inputPath,
       inputExt: finalExt,

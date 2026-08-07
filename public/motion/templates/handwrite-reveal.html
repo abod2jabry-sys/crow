@@ -1,0 +1,41 @@
+<template id="handwrite-reveal-template">
+  <div data-composition-id="handwrite-reveal" data-width="1080" data-height="1920">
+    <!-- نقل لقالب motion-lab/handwrite-reveal: فيديو معكوس + occluder يد فوق النص. -->
+    <style>
+      [data-composition-id="handwrite-reveal"] { position: absolute; inset: 0; width: 1080px; height: 1920px; overflow: hidden; background: transparent; }
+      @font-face { font-family: 'ArefRuqaaHW'; font-style: normal; font-weight: 700; font-display: block; src: url("assets/ArefRuqaa-Bold-arabic.woff2") format('woff2'); }
+      [data-composition-id="handwrite-reveal"] #hw-bg { position: absolute; inset: 0; width: 1080px; height: 1920px; object-fit: cover; z-index: 0; }
+      [data-composition-id="handwrite-reveal"] #hw-sign { position: absolute; top: 990px; right: 210px; height: 150px; z-index: 5; }
+      [data-composition-id="handwrite-reveal"] #hw-ink {
+        position: absolute; right: 0; top: 0; height: 150px;
+        display: flex; align-items: center; white-space: nowrap; direction: rtl;
+        font-family: 'ArefRuqaaHW', serif; font-weight: 700; font-size: 104px; line-height: 1; color: #2d211a;
+        clip-path: inset(0 0 0 100%);
+      }
+      [data-composition-id="handwrite-reveal"] #hw-occ { position: absolute; inset: 0; width: 1080px; height: 1920px; object-fit: cover; z-index: 10; pointer-events: none; }
+    </style>
+
+    <video id="hw-bg" class="clip hf-bg-video" src="assets/handwrite-bg.mp4"
+           data-start="0" data-duration="6.1" data-track-index="0" data-volume="0" muted playsinline></video>
+
+    <div id="hw-sign" class="clip" data-start="0" data-duration="6.1" data-track-index="1">
+      <span id="hw-ink">استديو استغراب</span>
+    </div>
+
+    <video id="hw-occ" class="clip hf-bg-video" src="assets/handwrite-occ.webm"
+           data-start="0" data-duration="6.1" data-track-index="2" data-volume="0" muted playsinline></video>
+
+    <script>
+      window.__timelines = window.__timelines || {};
+      (function () {
+        const tl = gsap.timeline({ paused: true });
+        const root = '[data-composition-id="handwrite-reveal"]';
+        // الفيديو معكوس: اليد+القلم عند السطر ~4.0→5.3 ثم تخرج. نكشف النص أثناء المرور.
+        tl.fromTo(root + ' #hw-ink',
+          { clipPath: 'inset(0 0 0 100%)' },
+          { clipPath: 'inset(0 0 0 0%)', duration: 1.2, ease: 'power2.out' }, 4.0);
+        window.__timelines["handwrite-reveal"] = tl;
+      })();
+    </script>
+  </div>
+</template>

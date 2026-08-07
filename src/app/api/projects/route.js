@@ -1,13 +1,14 @@
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { NextResponse } from "next/server";
+import { serverError } from "@/lib/api-error";
 import { getSessionUser } from "@/lib/auth";
 import { denyIfNotOwner } from "@/lib/ownership";
-import { readFile, readdir, stat, rm } from "fs/promises";
+import { readFile, writeFile, readdir, stat, rm } from "fs/promises";
 import { join } from "path";
 import { existsSync } from "fs";
 
 export const dynamic = "force-dynamic";
 
-const PROJECTS_ROOT = join(process.cwd(), "projects");
 
 // GET /api/projects → list all projects (lightweight metadata only)
 export async function GET(request) {
@@ -91,7 +92,36 @@ export async function GET(request) {
     return NextResponse.json({ projects: list, count: list.length });
   } catch (error) {
     console.error("Projects list error:", error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return serverError("projects", error);
+  }
+}
+
+// PATCH /api/projects → إعادة تسمية مشروع { id, name }
+export async function PATCH(request) {
+  try {
+    const body = await request.json();
+    const projectId = String(body.id || "");
+    const name = String(body.name || "").trim().slice(0, 120);
+    if (!projectId || projectId.includes("..") || projectId.includes("/")) {
+      return NextResponse.json({ error: "معرف مشروع غير صالح" }, { status: 400 });
+    }
+    if (!name) {
+      return NextResponse.json({ error: "اكتب اسماً للمشروع." }, { status: 400 });
+    }
+    const metaPath = join(PROJECTS_ROOT, projectId, "meta.json");
+    if (!existsSync(metaPath)) {
+      return NextResponse.json({ error: "المشروع غير موجود" }, { status: 404 });
+    }
+    const denied = await denyIfNotOwner(NextResponse, request, projectId);
+    if (denied) return denied;
+    const meta = JSON.parse(await readFile(metaPath, "utf-8"));
+    meta.fileName = name;
+    meta.updatedAt = Date.now();
+    await writeFile(metaPath, JSON.stringify(meta, null, 2));
+    return NextResponse.json({ success: true, fileName: name });
+  } catch (error) {
+    console.error("Project rename error:", error);
+    return NextResponse.json({ error: "تعذّرت إعادة التسمية — حاول مرة ثانية." }, { status: 500 });
   }
 }
 
@@ -113,6 +143,6 @@ export async function DELETE(request) {
     return NextResponse.json({ success: true, deleted: projectId });
   } catch (error) {
     console.error("Project delete error:", error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return serverError("projects", error);
   }
 }

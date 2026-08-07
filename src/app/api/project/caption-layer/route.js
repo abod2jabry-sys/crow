@@ -3,6 +3,7 @@
 // meta) بنفس buildCaptionParts الذي يكتب caption-layer.html في الرندر — فما
 // تراه في المعاينة هو حرفياً ما يخرج في الرندر (بند ١: المصدر = نسخة المعاينة).
 
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { readFile } from "fs/promises";
 import { existsSync } from "fs";
 import { join } from "path";
@@ -16,7 +17,7 @@ export async function GET(request) {
   const projectId = searchParams.get("id");
   if (!projectId) return new Response("id مطلوب", { status: 400 });
 
-  const projectDir = join(process.cwd(), "projects", projectId);
+  const projectDir = join(PROJECTS_ROOT, projectId);
   if (!existsSync(projectDir)) return new Response("المشروع غير موجود", { status: 404 });
 
   const meta = await readFile(join(projectDir, "meta.json"), "utf-8").then(JSON.parse).catch(() => ({}));
@@ -30,6 +31,11 @@ export async function GET(request) {
   const captionStyle = searchParams.get("style") || "creator";
   const hookStyle = parseInt(searchParams.get("hook") || "1", 10) || 1;
   const fontId = searchParams.get("fontId") || DEFAULT_FONT_ID;
+  const captionY = parseFloat(searchParams.get("cy") || "0") || 0;
+  const captionScale = parseFloat(searchParams.get("cs") || "1") || 1;
+  const captionBlend = searchParams.get("blend") || "";
+  const hlText = searchParams.get("hlt") || "#000000";
+  const hlBg = searchParams.get("hlb") || "#ffffff";
 
   // بند ٤ (data-driven): نفس قاعدة الرندر حرفياً — العلم الصريح يتغلب، وإلا
   // نستدل بوجود هدلاين فعلي.
@@ -55,12 +61,13 @@ export async function GET(request) {
 
   const parts = buildCaptionParts({
     captions, motionCodes, segments, fps,
-    captionStyle, hookStyle, noHook, fontFamily,
+    captionStyle, hookStyle, noHook, fontFamily, captionY, captionScale, captionBlend, hlText, hlBg,
   });
 
   let html = buildCaptionPreviewHtml({
     parts, totalSec, fontsCss,
     gsapSrc: "/motion/hyperframes/lib/gsap.min.js",
+    edit: searchParams.get("edit") === "1", // وضع نقر-لتحرير الكلمة (معاينة فقط)
   });
 
   // ?loop=1 — معاينة هوفر ذاتية التشغيل لشكل الكابشن. **خلفية صورة خفيفة تُحمّل

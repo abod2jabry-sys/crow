@@ -1,4 +1,7 @@
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { NextResponse } from "next/server";
+import { serverError } from "@/lib/api-error";
+import { chargeOrDeny, refundQuiet } from "@/lib/charge-server";
 import { writeFile, readFile } from "fs/promises";
 import { join } from "path";
 import { withProjectLock, writeJsonAtomic } from "@/lib/project-lock";
@@ -8,7 +11,8 @@ import { exec } from "child_process";
 
 export const dynamic = "force-dynamic";
 
-const KIE_API_KEY = "bec57eff962f1e343361873241e883c2";
+// المفتاح من البيئة حصراً — لا يُكتب بالكود (اللقطة تكلّف $0.50–2.00، والتسريب = فاتورة مفتوحة).
+const KIE_API_KEY = process.env.KIE_API_KEY;
 const KIE_GENERATE = "https://api.kie.ai/api/v1/runway/generate";
 const KIE_STATUS = "https://api.kie.ai/api/v1/runway/record-detail?taskId=";
 
@@ -39,8 +43,23 @@ export async function POST(request) {
     if (!projectId) {
       return NextResponse.json({ error: "projectId مطلوب" }, { status: 400 });
     }
+    // حارس المفتاح — قبل أي خصم كردت، حتى لا يُحاسَب المستخدم على إعداد ناقص عندنا.
+    if (!KIE_API_KEY) {
+      console.error("[BRoll AI] KIE_API_KEY غير مضبوط في البيئة");
+      return NextResponse.json(
+        { error: "توليد اللقطات بالذكاء غير متاح حالياً. جرّب لقطة من المكتبة." },
+        { status: 503 },
+      );
+    }
+    // ⚠️ الخصم **لا** يكون هنا. هذا المسار له مساران:
+    //   (أ) لقطات البايبلاين المعلّقة — المحرّر يطلقها تلقائياً لكل
+    //       `needsGeneration` أول ما يُفتح المشروع. هذي **مدفوعة أصلاً** ضمن
+    //       سعر الفيديو؛ الخصم هنا كان يعني ١٢٠ كردت لكل لقطة لمجرد فتح
+    //       المشروع (أكثر من باقة كاملة بضغطة واحدة).
+    //   (ب) طلب جديد صريح من الشات (يمرّر description) — هذا اللي يُخصم.
+    // فالخصم موضعه داخل الفرع (ب) وحده — انظر تحت.
 
-    const projectDir = join(process.cwd(), "projects", projectId);
+    const projectDir = join(PROJECTS_ROOT, projectId);
     const motionPath = join(projectDir, "motion_codes.json");
     let motionCodes = [];
     try {
@@ -55,6 +74,10 @@ export async function POST(request) {
     // CASE 1: AI is creating a NEW broll (description + time provided)
     // Create a placeholder motion code first, then generate
     if (!motion && description) {
+      // الفرع (ب): لقطة AI جديدة بطلب المستخدم = أغلى عملية بالنظام → تُخصم.
+      const denied = chargeOrDeny(request, "brollAI", String(projectId));
+      if (denied) return denied;
+
       // Find correct segmentIndex for the given time
       let segmentIndex = 0;
       try {
@@ -244,7 +267,9 @@ export async function POST(request) {
 
     return NextResponse.json({ success: true, filename, videoUrl });
   } catch (err) {
+    // العملية فشلت قبل ما تسلّم شيئاً — نرجّع الكردت (ما نحاسب على فشل عندنا).
+    refundQuiet(request, "brollAI", typeof projectId !== "undefined" ? String(projectId) : null);
     console.error("[BRoll AI] Error:", err);
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return serverError("project/generate-broll", err);
   }
 }

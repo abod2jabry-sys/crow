@@ -45,7 +45,7 @@ export function stretchEmph(word) {
 //   { lines: [{ words:[{content,outStart,outEnd,emph}], big:boolean }], start, end }
 export function buildHookLines(caption) {
   if (!caption) return null;
-  const raw = (caption.words || [])
+  const filtered = (caption.words || [])
     .map((w) => ({
       content: w.text || w.content,
       outStart: w.globalStart ?? w.startTime ?? caption.startTime,
@@ -60,8 +60,18 @@ export function buildHookLines(caption) {
       if (/[-–—]$/.test(t) || /(\.\.\.|…)$/.test(t)) return false;
       const letters = t.replace(/[^؀-ۿa-zA-Z0-9]/g, "");
       return letters.length > 1;
-    })
-    .slice(0, ACCUM.MAX_WORDS);
+    });
+  if (!filtered.length) return null;
+
+  // قص عند نهاية أول جملة (؟ . ! ؛) أو ACCUM.MAX_WORDS أيهما أسبق — فلا يمتد الهوك
+  // المتراكم على كل الفيديو في المشاريع أحادية الكتلة (سطر كابشن واحد طويل).
+  let cut = Math.min(ACCUM.MAX_WORDS, filtered.length);
+  for (let i = 0; i < cut; i++) {
+    const t = String(filtered[i].content).trim();
+    if (/[؟?!]$/.test(t)) { cut = i + 1; break; }            // سؤال/تعجّب → نهاية قاطعة
+    if (i >= 4 && /[.؛]$/.test(t)) { cut = i + 1; break; }   // نقطة بعد 5 كلمات (تفادي ASR)
+  }
+  const raw = filtered.slice(0, cut);
   if (!raw.length) return null;
 
   const n = raw.length;
@@ -71,9 +81,40 @@ export function buildHookLines(caption) {
   for (let i = 0; i < n; i += per) lines.push(raw.slice(i, i + per));
   const big = lines.length <= 1 ? 0 : (lines.length === 2 ? 1 : Math.round((lines.length - 1) / 2));
 
+  // مقياس خط حتمي يمنع خروج السطر خارج الفريم: نقدّر عرض أطول سطر بالأحرف (كلمات
+  // التوكيد أعرض بسبب الكشيدة) ونصغّر الخط لو تجاوز الحد. حتمي (بلا قياس DOM) فالمعاينة
+  // == الرندر دائماً. لو الكلام كثير: 3 أسطر (موجود) + تصغير خط طفيف بدل الخروج.
+  const lineChars = (ws) => ws.reduce((s, w) => s + String(w.content).length + (w.emph ? 3 : 0) + 1, 0);
+  const widest = Math.max(1, ...lines.map(lineChars));
+  const MAX_LINE_CHARS = 18;
+  const fontScale = widest > MAX_LINE_CHARS ? Math.max(0.6, MAX_LINE_CHARS / widest) : 1;
+
   return {
     lines: lines.map((words, i) => ({ words, big: i === big })),
     start: raw[0].outStart,
     end: raw[raw.length - 1].outEnd,
+    fontScale: Math.round(fontScale * 1000) / 1000,
   };
+}
+
+// يجمع كلمات الجملة الأولى عبر عدة captions (الكابشن مقسّم لأسطر 2–4 كلمات)
+// حتى أول علامة نهاية (؟!، أو .؛ بعد ≥5 كلمات) أو MAX_WORDS — فيغطّي الهوك
+// الجملة كاملة لا أول سطر فقط. يرجّع caption مدمج صالح لـ buildHookLines.
+export function mergeFirstSentence(captions, maxWords = ACCUM.MAX_WORDS) {
+  const words = [];
+  let startTime = null, endTime = null;
+  for (const c of (captions || [])) {
+    for (const w of (c.words || [])) {
+      const st = w.globalStart ?? w.startTime ?? c.startTime;
+      const en = w.globalEnd ?? w.endTime ?? c.endTime;
+      if (startTime == null) startTime = st;
+      endTime = en;
+      words.push(w);
+      const t = String(w.text || w.content || "").trim();
+      if (/[؟?!]$/.test(t)) return { words, startTime, endTime };
+      if (words.length >= 5 && /[.؛]$/.test(t)) return { words, startTime, endTime };
+      if (words.length >= maxWords) return { words, startTime, endTime };
+    }
+  }
+  return words.length ? { words, startTime, endTime } : null;
 }

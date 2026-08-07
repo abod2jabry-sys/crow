@@ -1,6 +1,7 @@
 // م٢: حفظ/استرجاع محادثة الشات على السيرفر (projects/<id>/chat.json) حتى لا
 // تضيع عند إعادة فتح المشروع.
 
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { NextResponse } from "next/server";
 import { existsSync } from "fs";
 import { readFile, writeFile } from "fs/promises";
@@ -8,7 +9,7 @@ import { join } from "path";
 import { writeJsonAtomic } from "@/lib/project-lock";
 
 function chatPath(projectId) {
-  return join(process.cwd(), "projects", String(projectId), "chat.json");
+  return join(PROJECTS_ROOT, String(projectId), "chat.json");
 }
 
 export async function GET(request) {
@@ -28,7 +29,7 @@ export async function POST(request) {
   try {
     const { projectId, messages } = await request.json();
     if (!projectId) return NextResponse.json({ error: "projectId مطلوب" }, { status: 400 });
-    const projectDir = join(process.cwd(), "projects", String(projectId));
+    const projectDir = join(PROJECTS_ROOT, String(projectId));
     if (!existsSync(projectDir)) return NextResponse.json({ error: "المشروع غير موجود" }, { status: 404 });
     const safe = Array.isArray(messages) ? messages.slice(-100) : [];
     await writeJsonAtomic(chatPath(projectId), safe);

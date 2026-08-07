@@ -1,3 +1,4 @@
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { NextResponse } from "next/server";
 import { readFile, writeFile } from "fs/promises";
 import { join } from "path";
@@ -15,7 +16,7 @@ export async function POST(request) {
     if (!projectId) {
       return NextResponse.json({ error: "projectId مطلوب" }, { status: 400 });
     }
-    const projectDir = join(process.cwd(), "projects", projectId);
+    const projectDir = join(PROJECTS_ROOT, projectId);
     const metaPath = join(projectDir, "meta.json");
     if (!existsSync(metaPath)) {
       return NextResponse.json({ error: "المشروع غير موجود" }, { status: 404 });

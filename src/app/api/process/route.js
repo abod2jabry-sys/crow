@@ -1,5 +1,7 @@
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { NextResponse } from "next/server";
-import { readFile, writeFile, stat } from "fs/promises";
+import { serverError } from "@/lib/api-error";
+import { readFile, writeFile, stat, readdir } from "fs/promises";
 import { join } from "path";
 import { exec } from "child_process";
 import { analyzeContextAndHeadlines, proposeMotion, proposeUniformOverlays, splitLongSplitProposals, generateMotionCode } from "./ai-helpers";
@@ -8,10 +10,42 @@ import { getFontFamily, DEFAULT_FONT_ID } from "@/lib/fonts";
 import { claudeChat, lightModel } from "@/lib/claude";
 import { internalHeaders } from "@/lib/internal-key";
 import { findUserById } from "@/lib/auth";
-import { chargeVideo } from "@/lib/credits";
+import { chargeVideo, canChargeVideo } from "@/lib/credits";
+import { withProjectLock, writeJsonAtomic } from "@/lib/project-lock";
+import { trimSegmentTails, syncDecisionsToSegments } from "@/lib/tail-trim";
+import { getSessionUser } from "@/lib/auth";
+import { rateLimit, clientIp } from "@/lib/rate-limit";
+import { withSttSlot, reportSttLimit, reportSttThrottled } from "@/lib/render-queue";
+import { INTERNAL_HEADER, getInternalKey } from "@/lib/internal-key";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300; // 5 minutes max for render
+
+// ───── حصة الفيديوهات: حجز عند البدء، خصم عند الاكتمال ─────
+// قاعدة المنتج: **لا يُخصم فيديو إلا إذا اكتملت المعالجة ووصل المستخدم للمحرّر.**
+// فشلت المعالجة بالنص = ما راح عليه شي من حصته.
+//
+// لكن «فحص فقط عند البدء» يفتح ثغرة: رفعتان بنفس اللحظة تمرّان الفحص معاً
+// وتتجاوزان الحصة. فنحجز المشروع في meta (videoReserved) ونعدّ المحجوزات
+// غير المكتملة ضمن الفحص. الحجز مجرّد علم على القرص — لا يمسّ رصيد أحد.
+const RESERVE_TTL_MS = 2 * 3600_000; // محجوز أقدم من ساعتين = مهجور، لا يُحتسب
+
+async function countReservedVideos(ownerId, excludeProjectId) {
+  let n = 0;
+  try {
+    const entries = await readdir(PROJECTS_ROOT, { withFileTypes: true });
+    for (const e of entries) {
+      if (!e.isDirectory() || e.name === excludeProjectId) continue;
+      try {
+        const m = JSON.parse(await readFile(join(PROJECTS_ROOT, e.name, "meta.json"), "utf-8"));
+        if (m.ownerId !== ownerId || m.videoCharged || !m.videoReserved) continue;
+        if (Date.now() - (m.reservedAt || 0) > RESERVE_TTL_MS) continue;
+        n++;
+      } catch {} // ليس مشروعاً (podcasts/lipsync) أو meta تالفة — تخطَّ
+    }
+  } catch {}
+  return n;
+}
 
 const ffmpegStaticDir = join(process.cwd(), "node_modules", "ffmpeg-static");
 const EXTRA_PATH = `${ffmpegStaticDir}:/usr/local/bin:/opt/homebrew/bin:/Users/abdalrhmanjabry/bin`;
@@ -282,27 +316,105 @@ async function transcribeAudio(projectDir) {
       // مقاطع أقصر = تغطية أكمل: Scribe v2 «يطوي» التكرار الفوري (التيكات المعادة)
       // ويُسقط ثوانيَ من الكلام على المقاطع الطويلة. 60s كان يُسقط تيكات كاملة
       // (مثبت: فجوة ١٣ث لثلاث إعادات للجملة الافتتاحية). 30s يلتقطها كلها.
-      const CHUNK = 30, OVERLAP = 3;
-      const chunkPath = join(projectDir, "_stt_chunk.wav");
-      const elevenChunk = async (startSec, durSec) => {
-        await runCmd(`ffmpeg -y -ss ${startSec.toFixed(3)} -t ${durSec.toFixed(3)} -i "${audioPath}" -ac 1 -ar 16000 "${chunkPath}" -loglevel error`);
-        const cmd = `curl -s -X POST "https://api.elevenlabs.io/v1/speech-to-text" -H "xi-api-key: ${elevenLabsKey}" -F "file=@${chunkPath}" -F "model_id=scribe_v2" -F "tag_audio_events=false" -F "diarize=false" -F "timestamps_granularity=word"`;
-        // retry بتأخير متصاعد: Scribe يرجع خطأ/فراغ عند الضغط (rate-limit) — نعيد
-        // المحاولة حتى ٣ مرّات قبل أن نعتبر المقطع صامتاً فعلاً.
-        let lastErr = null;
-        for (let attempt = 0; attempt < 3; attempt++) {
-          if (attempt > 0) await new Promise((r) => setTimeout(r, 1200 * attempt));
-          const { stdout } = await runCmd(cmd);
-          let resp;
-          try { resp = JSON.parse(stdout || "{}"); } catch { resp = {}; }
-          if (resp.detail || resp.error) { lastErr = resp.detail || resp.error; continue; }
-          const words = (resp.words || []).map((w) => (w.type === "word" && w.start != null)
-            ? { ...w, start: w.start + startSec, end: (w.end ?? w.start) + startSec }
-            : w);
-          if (words.some((w) => w.type === "word") || durSec < 2 || attempt === 2) return words;
+      // قطع أصغر + توازٍ أعلى = زمن التفريغ يساوي زمن **قطعة واحدة** لا موجات.
+      // القياس: فيديو ٨٣ث بـ(٣٠ث/٣ متزامنة) = ٣ قطع بموجة واحدة، الزمن ≈ ٣٠ث
+      // (أبطأ قطعة). بـ(٢٠ث/٦) تصير ٥ قطع بموجة واحدة، الزمن ≈ ٢٠ث.
+      // والفرق ينفجر مع الطويل: ٥ دقائق كانت ٤ موجات ⇒ صارت ٣ بقطع أقصر.
+      // OVERLAP ثابت — هو ضمان عدم ضياع كلمة على حدّ القطع.
+      // قابلة للضبط من البيئة: لو اشتكى ElevenLabs من المعدّل، خفّض STT_CONC
+      // بلا تعديل كود.
+      const CHUNK = Math.max(10, Number(process.env.STT_CHUNK_SEC) || 20);
+      const OVERLAP = 3;
+      // موازاة محدودة: التفريغ كان أبطأ خطوة بالبايبلاين (٤ دقائق فيديو ≈ ٢:٤٠)
+      // لأن المقاطع كانت تُفرَّغ واحداً تلو الآخر مع مباعدة ٩٠٠ms لكل واحد. الآن
+      // نطلق حتى STT_CONC طلبات متزامنة، لكن نُباعد **لحظات الإطلاق** فقط
+      // (STT_GAP_MS) حتى لا نضرب حد المعدّل دفعة واحدة — مع بقاء retry/backoff
+      // كشبكة أمان. النتيجة ~٣× أسرع بلا أي تغيير في جودة/تغطية التفريغ.
+      // ٦ بدل ٣: مع قطع ٢٠ث تدخل معظم الفيديوهات في موجة واحدة.
+      // والمباعدة نزلت لـ٢٥٠ms — بـ٤٠٠ms كان إطلاق ٦ طلبات يستهلك ٢.٤ث من
+      // المكسب نفسه. retry/backoff في claudeChat/الطلب يبقى شبكة الأمان.
+      const STT_CONC = Math.max(1, Number(process.env.STT_CONCURRENCY) || 6);
+      const STT_GAP_MS = Math.max(0, Number(process.env.STT_GAP_MS) ?? 250) || 250;
+      let _nextAt = 0;
+      // بوابة إطلاق: تحجز لحظة بدء لكل طلب بفاصل ثابت عن سابقه (تسلسل البدء لا التنفيذ).
+      const paceGate = async () => {
+        const now = Date.now();
+        const at = Math.max(now, _nextAt);
+        _nextAt = at + STT_GAP_MS;
+        if (at > now) await new Promise((r) => setTimeout(r, at - now));
+      };
+      // كل استدعاء يكتب ملفه المؤقت الخاص — الملف المشترك القديم (_stt_chunk.wav)
+      // كان يمنع أي موازاة (الطلبات تدوس على بعضها).
+      let _seq = 0;
+      // retryLadder: تأخير كل محاولة. المقاطع الأساسية تستعمل السُلّم الكامل (فراغها
+      // يعني فقدان كلام حقيقي). أما فجوات الصمت فتستعمل سُلّماً قصيراً: قياس فعلي
+      // بيّن أن ١٠ فجوات صامتة كانت تستهلك ٤٠ استدعاء و٤٩ث لتُرجع ٥ كلمات فقط —
+      // لأن كل فجوة صامتة تستنفد السُلّم كاملاً بلا فائدة. الفجوة تمريرة أمان
+      // ثانية أصلاً (المقاطع غطّت الصوت مرة)، فمحاولتان تكفيان.
+      // withSttSlot: سقف **عالمي** عبر كل المستخدمين. بدونه كان التوازي لكل طلب
+      // فقط (٦)، فعشرة مستخدمين معاً = ٦٠ نداء ElevenLabs و٦٠ ffmpeg دفعة واحدة
+      // ⇒ حدّ المعدّل عند المزوّد + إغراق المعالج. المستخدم الواحد يبقى سريعاً،
+      // وتحت الضغط تتناقص حصّة الجميع بالتساوي بدل الانهيار.
+      // نداء Scribe واحد. `preCut` = ملف قُصّ مسبقاً (الوضع الشائع) فلا نُطلق
+      // ffmpeg هنا إطلاقاً؛ وإلا نقصّ عند الطلب (فجوات الصمت فقط، وهي قليلة).
+      const elevenChunk = async (startSec, durSec, retryLadder = [0, 1800, 4000, 7000], preCut = null) => withSttSlot(async () => {
+        const chunkPath = preCut || join(projectDir, `_stt_chunk_${_seq++}.wav`);
+        try {
+          await paceGate();
+          if (!preCut) {
+            await runCmd(`ffmpeg -y -ss ${startSec.toFixed(3)} -t ${durSec.toFixed(3)} -i "${audioPath}" -ac 1 -ar 16000 "${chunkPath}" -loglevel error`);
+          }
+          // fetch أصلي بدل إطلاق curl: النداء نفسه انتظار شبكة بلا ثقل، لكن
+          // **إطلاق العملية** يكلّف ~٩ms ذاكرة وجدول عمليات لكل قطعة. بـ٣٠ قطعة
+          // × ١٠ مستخدمين = ٣٠٠ عملية curl بلا داع. fetch = صفر عمليات.
+          const callScribe = async () => {
+            const form = new FormData();
+            form.append("file", new Blob([await readFile(chunkPath)]), "chunk.wav");
+            form.append("model_id", "scribe_v2");
+            form.append("tag_audio_events", "false");
+            form.append("diarize", "false");
+            form.append("timestamps_granularity", "word");
+            const r = await fetch("https://api.elevenlabs.io/v1/speech-to-text", {
+              method: "POST",
+              headers: { "xi-api-key": elevenLabsKey },
+              body: form,
+              signal: AbortSignal.timeout(120_000),
+            });
+            // المزوّد يعلن حدّه في الترويسات — نضبط السقف العالمي منه بدل تخمين رقم.
+            reportSttLimit(r.headers.get("maximum-concurrent-requests"));
+            if (r.status === 429) { reportSttThrottled(); return { error: "rate_limited" }; }
+            return r.json().catch(() => ({}));
+          };
+          // retry بـbackoff أقوى: Scribe يرجع خطأ/فراغ عند حدّ المعدّل (نافذة ~دقيقة)
+          // فتأخير ٢-٣ث لا يكفي. نعيد المحاولة بتأخير متصاعد (حتى ~١٣ث) قبل قبول الفراغ
+          // (صمت فعلي). للمقاطع القصيرة جداً (<1.5ث) لا نطيل — غالباً صامتة.
+          const DELAYS = retryLadder;
+          let lastErr = null;
+          for (let attempt = 0; attempt < DELAYS.length; attempt++) {
+            if (DELAYS[attempt]) await new Promise((r) => setTimeout(r, DELAYS[attempt]));
+            let resp;
+            try { resp = await callScribe(); } catch { resp = {}; }
+            if (resp.detail || resp.error) { lastErr = resp.detail || resp.error; continue; }
+            const words = (resp.words || []).map((w) => (w.type === "word" && w.start != null)
+              ? { ...w, start: w.start + startSec, end: (w.end ?? w.start) + startSec }
+              : w);
+            if (words.some((w) => w.type === "word") || durSec < 1.5 || attempt === DELAYS.length - 1) return words;
+          }
+          if (lastErr) throw new Error(String(lastErr));
+          return [];
+        } finally {
+          // الملفات المقصوصة مسبقاً تُنظَّف دفعة واحدة بعد انتهاء كل المقاطع.
+          if (!preCut) await runCmd(`rm -f "${chunkPath}"`).catch(() => {});
         }
-        if (lastErr) throw new Error(String(lastErr));
-        return [];
+      });
+      // تنفيذ مهام بموازاة محدودة مع الحفاظ على ترتيب النتائج حسب الإدخال.
+      const runPool = async (tasks, limit) => {
+        const out = new Array(tasks.length);
+        let idx = 0;
+        await Promise.all(Array.from({ length: Math.min(limit, tasks.length) }, async () => {
+          for (let i = idx++; i < tasks.length; i = idx++) out[i] = await tasks[i]();
+        }));
+        return out;
       };
       let rw;
       if (audioDur <= CHUNK + 8) {
@@ -310,14 +422,27 @@ async function transcribeAudio(projectDir) {
         rw = await elevenChunk(0, audioDur || 3600);
       } else {
         const nChunks = Math.ceil(audioDur / CHUNK);
-        console.log(`[transcribe] ElevenLabs Scribe v2 (chunked ${nChunks}×, ${audioDur.toFixed(0)}s)...`);
-        const all = [];
+        console.log(`[transcribe] ElevenLabs Scribe v2 (chunked ${nChunks}×, ${audioDur.toFixed(0)}s, ${STT_CONC}× متوازي)...`);
+        // المقاطع مستقلة تماماً (كل واحد يزيح توقيته بنفسه) → نفرّغها بالتوازي.
+        // قصّ **كل** المقاطع بعملية ffmpeg **واحدة** (مخرجات متعددة، لكل واحد
+        // ‎-ss/-t‎ خاصّ به). كان لكل مقطع عمليته: قياس فعلي على صوت ٢٠٠ث →
+        // ١١ عملية = ٥٢١ms مقابل عملية واحدة = ٣٢ms (‎١٦×‎ أسرع)، والمخرجات
+        // متطابقة بايت-ببايت. المكسب يتضاعف مع كل مستخدم متزامن.
+        const cuts = [];
         for (let s = 0; s < audioDur; s += CHUNK) {
           const st = s === 0 ? 0 : s - OVERLAP;
           const d = Math.min(CHUNK + OVERLAP, audioDur - st);
           if (d < 0.5) break;
-          all.push(...(await elevenChunk(st, d)));
+          cuts.push({ st, d, path: join(projectDir, `_stt_chunk_${_seq++}.wav`) });
         }
+        const outArgs = cuts
+          .map((c) => ` -ss ${c.st.toFixed(3)} -t ${c.d.toFixed(3)} -ac 1 -ar 16000 "${c.path}"`)
+          .join("");
+        await runCmd(`ffmpeg -y -i "${audioPath}"${outArgs} -loglevel error`);
+        const jobs = cuts.map((c) => () => elevenChunk(c.st, c.d, undefined, c.path));
+        const all = (await runPool(jobs, STT_CONC)).flatMap((r) => r || []);
+        // تنظيف دفعة واحدة (أمر واحد بدل أمر لكل مقطع).
+        await runCmd(`rm -f ${cuts.map((c) => `"${c.path}"`).join(" ")}`).catch(() => {});
         // رتّب زمنياً + أزِل تكرار مناطق التداخل (نفس النص يبدأ خلال 0.5ث من السابق).
         const wonly = all.filter((w) => w.type === "word" && w.start != null).sort((a, b) => a.start - b.start);
         rw = wonly.filter((w, i) => !(i > 0 && (wonly[i - 1].text || "").trim() === (w.text || "").trim() && Math.abs(wonly[i - 1].start - w.start) < 0.5));
@@ -329,23 +454,27 @@ async function transcribeAudio(projectDir) {
       // الوحيدة: نعيد تفريغ **كل** فجوة ≥4ث معزولة — الصامتة ترجع صفر بلا ضرر.
       {
         const wl = rw.filter((w) => w.type === "word" && w.start != null).sort((a, b) => a.start - b.start);
-        const fills = [];
-        for (let i = 0; i < wl.length - 1 && fills.length < 80; i++) {
+        // الفجوات مستقلة عن بعضها كذلك → بالتوازي (كانت تسلسلية، حتى ٨٠ استدعاء).
+        const gapJobs = [];
+        for (let i = 0; i < wl.length - 1 && gapJobs.length < 80; i++) {
           const gs = wl[i].end, ge = wl[i + 1].start;
           if (ge - gs < 4) continue;
-          try {
-            const gw = (await elevenChunk(Math.max(0, gs - 0.3), (ge - gs) + 0.6))
-              .filter((w) => w.type === "word" && w.start != null);
-            fills.push(...gw);
-          } catch { /* فشل فجوة واحدة لا يوقف الباقي */ }
+          gapJobs.push(async () => {
+            try {
+              return (await elevenChunk(Math.max(0, gs - 0.3), (ge - gs) + 0.6, [0, 1800]))
+                .filter((w) => w.type === "word" && w.start != null);
+            } catch { return []; /* فشل فجوة واحدة لا يوقف الباقي */ }
+          });
         }
+        const fills = (await runPool(gapJobs, STT_CONC)).flatMap((r) => r || []);
         if (fills.length) {
           console.log(`[transcribe] ملء الفجوات: +${fills.length} كلمة`);
           const merged = [...wl, ...fills].sort((a, b) => a.start - b.start);
           rw = merged.filter((w, i) => !(i > 0 && (merged[i - 1].text || "").trim() === (w.text || "").trim() && Math.abs(merged[i - 1].start - w.start) < 0.5));
         }
       }
-      await runCmd(`rm -f "${chunkPath}"`);
+      // كل استدعاء ينظّف ملفه في finally؛ هذا مسح احتياطي لأي بقايا (فشل مفاجئ).
+      await runCmd(`rm -f "${join(projectDir, "_stt_chunk_")}"*.wav`).catch(() => {});
       // ElevenLabs returns "word" and "spacing"/"audio_event" entries.
       // We want only `type === "word"` (skip spaces, music tags, etc).
       // ElevenLabs-specific hallucination filter:
@@ -1576,6 +1705,78 @@ async function callAI(_apiKey, prompt) {
 }
 
 // Step 4: Detect repetitions — Multi-Pass AI System
+// ─────────────────────────────────────────────────────────────────────────────
+// كلام الإنتاج: باس تصنيف **مستقل ومُجبِر**.
+//
+// لماذا باس منفصل بدل قاعدة داخل pass1؟ قياس فعلي على تسجيل خام (28 دقيقة،
+// 254 بلوكاً): حين كانت القاعدة بنداً داخل pass1 الذي يستقبل ~250 بلوكاً دفعة
+// واحدة، طبّقها النموذج على **بلوك واحد من أصل 157 حذفاً** — والباقي كله
+// تكرارات. السبب أن الحكم على «لمن يتكلم؟» اختياري في تلك الصيغة، فيتشبّث
+// النموذج بالمعيار الميكانيكي السهل (تشابه النص) ويسقط الحكمي. ونتج عن ذلك
+// تذبذب شديد: نفس المدخل أعطى 163ث و48ث و31ث في تشغيلات مختلفة.
+//
+// هنا العكس: دفعات صغيرة + **حكم إلزامي لكل بلوك** (viewer|room) — لا يمكن
+// تخطّي أي بلوك، فيختفي السقوط ويقلّ التذبذب. ويعمل **قبل** منطق التكرارات
+// فيدخل الديدوب على محتوى نظيف أصلاً.
+const PRODUCTION_BATCH = 40;
+
+async function classifyProductionTalk(apiKey, speechBlocks, preDedup, topicHint) {
+  // المرشّحون = ما نجا من الديدوب البرمجي فقط (لا نضيّع نداءات على محذوف).
+  const idx = speechBlocks.map((_, i) => i).filter((i) => preDedup[i]?.status !== "remove");
+  const room = new Set();
+  const reasons = {};
+
+  for (let s = 0; s < idx.length; s += PRODUCTION_BATCH) {
+    const batch = idx.slice(s, s + PRODUCTION_BATCH);
+    const list = batch.map((i) => `[${i}] "${(speechBlocks[i].text || "").trim().slice(0, 220)}"`).join("\n");
+    const prompt = `أنت تصنّف مقاطع من **تسجيل خام** لفيديو موضوعه: ${topicHint || "غير محدد"}
+
+لكل بلوك أدناه، جاوب سؤالاً واحداً فقط: **لمن يتكلم المتكلم؟**
+
+• "viewer" = موجّه **للمشاهد**: يشرح أو يقنع أو يحكي عن الموضوع. هذا يدخل الفيديو النهائي.
+• "room"   = موجّه **لشخص داخل الغرفة** (مصوّر/طاقم/نفسه)، أو موضوعه **عملية التصوير**.
+
+أمثلة على "room" (طبّق التعريف لا القائمة):
+- سؤال أو توجيه للطاقم: "صح كذا؟"، "من هنا؟"، "اثنين صح؟"، "خليك سكوت"، "صورت؟"
+- المعدّات والإعداد: كاميرا، آيباد، زوايا، إضاءة، مايك، شاشة، "ولازم يتحرك"
+- إدارة الأداء: "أعيد؟"، "نعيدها"، "مرة ثانية كمان"، "نفس النبرة"، "بدون حركات"
+- نقاش الصياغة/النطق مع أحد: "كيف تنطقها؟"، "أنا قريتها على أساس إن النطق..."
+- تعليق المتكلم على نفسه أثناء التصوير: "عندي حركات يد"، "أنا حافظها من البيت"
+- تفكير بصوت عالٍ في الصياغة: "طيب إيش أقول؟"، "هذي طويلة"
+
+⚠️ لا تحكم بالطول: جملة قصيرة قد تكون viewer، وجملة طويلة قد تكون room.
+⚠️ الجملة الناقصة التي تُكمل فكرة عن الموضوع = viewer.
+⚠️ **إلزامي: صنّف كل بلوك في القائمة — بلا استثناء ولا تخطّي.**
+
+## البلوكات:
+${list}
+
+أرجع JSON فقط، مفتاح لكل رقم بلوك:
+{"${batch[0]}": {"a": "viewer|room", "why": "٣ كلمات"}, ...}`;
+
+    try {
+      const raw = await callAI(apiKey, prompt);
+      const mm = raw.match(/\{[\s\S]*\}/);
+      if (!mm) continue;
+      const obj = JSON.parse(mm[0]);
+      let seen = 0;
+      for (const i of batch) {
+        const v = obj[String(i)];
+        if (!v) continue;              // لم يُصنَّف ⇒ نُبقيه (الأمان أولاً)
+        seen++;
+        if (String(v.a || v).toLowerCase() === "room") {
+          room.add(i);
+          reasons[i] = `كلام إنتاج — ${(v.why || "موجّه للطاقم").toString().slice(0, 40)}`;
+        }
+      }
+      console.log(`[ProdTalk] دفعة ${s / PRODUCTION_BATCH}: صُنّف ${seen}/${batch.length}، room=${[...room].length}`);
+    } catch (e) {
+      console.error("[ProdTalk] فشلت دفعة — تُترك كما هي:", e?.message);
+    }
+  }
+  return { room, reasons };
+}
+
 async function detectRepetitions(projectDir, speechBlocks) {
   const apiKey = process.env.OPENROUTER_API_KEY;
 
@@ -1590,6 +1791,32 @@ async function detectRepetitions(projectDir, speechBlocks) {
   const preRemoved = preDedup.filter(d => d.status === "remove").length;
   console.log(`[Step4] Programmatic: kept ${preKept}, removed ${preRemoved} of ${speechBlocks.length}`);
   await writeFile(join(projectDir, "pre_dedup.json"), JSON.stringify(preDedup, null, 2));
+
+  // === STEP A2: كلام الإنتاج (باس مُجبِر، قبل منطق التكرارات) ===
+  // الموضوع الحقيقي من meta.videoContext لا من أول المقاطع: في التسجيل الخام
+  // تكون البداية كواليس («آه الأيباد»)، فاشتقاق الموضوع منها يضلّل التصنيف.
+  let prodTopic = "";
+  try {
+    const meta0 = JSON.parse(await readFile(join(projectDir, "meta.json"), "utf-8"));
+    const vc = meta0?.videoContext || {};
+    prodTopic = [vc.topic, vc.domain].filter(Boolean).join(" — ");
+  } catch {}
+  try {
+    const { room, reasons } = await classifyProductionTalk(apiKey, speechBlocks, preDedup, prodTopic);
+    let applied = 0;
+    for (const i of room) {
+      if (preDedup[i] && preDedup[i].status !== "remove") {
+        preDedup[i].status = "remove";
+        preDedup[i].reason = reasons[i] || "كلام إنتاج";
+        applied++;
+      }
+    }
+    console.log(`[ProdTalk] حُذف ${applied} بلوك كلام إنتاج (من ${speechBlocks.length})`);
+    await writeFile(join(projectDir, "production_talk.json"),
+      JSON.stringify({ removed: [...room], reasons, applied, topic: prodTopic }, null, 2));
+  } catch (e) {
+    console.error("[ProdTalk] تخطّي الباس:", e?.message); // فشله لا يوقف القص
+  }
 
   let segments = speechBlocks.map((b, i) => ({
     start: b.start,
@@ -1659,17 +1886,31 @@ ${takesDisplay}
 ### احذف أي تيك فيه **فقط** هذي الحالات الواضحة:
 1. **retake مكرر حرفياً** — نفس الجملة بالضبط متقالة مرتين → ابقِ الأحدث
 2. **تسميات ASR** — "اشتركوا في القناة"، "موسيقى"، "ترجمة فلان" فقط
-3. **محادثة جانبية واضحة** — كلام مع فريق التصوير ("خليك سكوت"، "صورت ولا لا؟")
+3. **كلام الإنتاج — احذفه مهما كان قصيراً أو واضح المعنى.**
+   القاعدة الحاسمة هي سؤال واحد: **لمن يتكلم؟**
+   • موجَّه **للمشاهد** (يشرح/يقنع/يحكي عن الموضوع) → أبقِ
+   • موجَّه **لشخص داخل الغرفة**، أو موضوعه **عملية التصوير نفسها** → احذف
+   يدخل تحته (أمثلة لا حصر — طبّق التعريف لا القائمة):
+   - سؤال/توجيه للطاقم: "صح كذا؟"، "من هنا؟"، "خليك سكوت"، "صورت ولا لا؟"، "اثنين صح؟"
+   - المعدّات والإعداد: كاميرا، آيباد، زوايا، إضاءة، مايك، شاشة، "لازم يتحرك"
+   - إدارة الأداء: "أعيد؟"، "مرة ثانية كمان"، "نفس النبرة"، "أعطني زاوية كذا"
+   - نقاش الصياغة/النطق مع أحد: "كيف تنطقها؟"، "أنا قريتها على أساس إن النطق..."
+   - تعليق المتكلم على نفسه أثناء التصوير: "عندي حركات يد"، "أنا كذا لما أتكلم"
+   **الاختبار:** لو سمعها المشاهد في الفيديو النهائي، بيحس إنه يشوف كواليس بدل المحتوى → احذف.
 
 ### 🚫 ممنوع تحذف:
-- كلام قصير بس واضح المعنى — حتى لو كلمة أو كلمتين
+- كلام قصير بس واضح المعنى **وموجَّه للمشاهد** — حتى لو كلمة أو كلمتين
+  (القصر وحده لا يحمي: "من هنا صح؟" قصيرة وواضحة لكنها كلام إنتاج ⇒ تُحذف)
 - جمل ناقصة — ممكن تكون جزء من جملة أطول بالبلوك اللي بعدها
 - كلمات ما فهمتها — ممكن تكون مصطلح أو اسم
 - تكرار فكرة بكلمات مختلفة — المتكلم يشرح
-- أي شك → **ابقِ** البلوك
+- أي شك **في المحتوى** → ابقِ البلوك
+  (لكن كلام الإنتاج ليس محل شك: إذا تبيّن أنه موجّه لأحد داخل الغرفة → احذفه)
 
 ### ⚠️ قواعد:
-- **الأصل إبقاء كل شي** — ما تحذف إلا إذا متأكد 100%
+- **الأصل إبقاء كل محتوى موجّه للمشاهد** — ما تحذف محتوى إلا إذا متأكد 100%.
+  هذا الأصل **لا يشمل كلام الإنتاج**: ذاك يُحذف بمجرد وضوح أنه مُوجَّه للطاقم
+  أو عن عملية التصوير (وإلا امتلأ الفيديو النهائي بالكواليس).
 - **دائماً ابقِ آخر نسخة** من retake واضح
 - أرجع **أرقام البلوكات** (اللي بين []) مو أرقام التيكات
 - إذا تيك فيه عدة بلوكات [5,6,7] واحذفته → أرجع كل الأرقام: 5, 6, 7
@@ -1951,6 +2192,19 @@ async function verifyCoherence(projectDir, segments) {
 // came back). Baking unifies every consumer. Uses the SAME 0.72 ratio guard as
 // buildFinalSegments; idempotent there (start already == internal_repeat_at → skip).
 function bakeWithinBlockTrims(decisions, speechBlocks) {
+  // نص الكلمات داخل مدى زمني — لعرض الجزء المقصوص كنص سقمنت remove.
+  const textInRange = (s, e) => {
+    const kept = [];
+    for (const b of (speechBlocks || [])) {
+      for (const w of (b.words || [])) {
+        if (w.start_time >= s - 0.02 && w.end_time <= e + 0.05) kept.push(w.content);
+      }
+    }
+    return kept.join(" ").trim();
+  };
+  // الأجزاء المقصوصة تُجمع كسقمنتات remove **ظاهرة** على التايم لاين (طلب المستخدم:
+  // كل الكلام لازم يكون عليه سقمنت — التكرار المقصوص يظهر أحمر لا يختفي بصمت).
+  const removed = [];
   for (const d of decisions) {
     if (d.status !== "keep") continue;
     let changed = false;
@@ -1969,9 +2223,27 @@ function bakeWithinBlockTrims(decisions, speechBlocks) {
       }
       const blockDur = d.end - d.start;
       const cut = rep - d.start;
-      if (blockDur > 0 && cut / blockDur <= 0.72) { d.start = rep; changed = true; }
+      if (blockDur > 0 && cut / blockDur <= 0.72) {
+        removed.push({
+          start: d.start, end: rep,
+          text: textInRange(d.start, rep),
+          status: "remove",
+          reason: "retake: إعادة داخل البلوك — أُبقي آخر أداء",
+          word_trim: null, internal_repeat_at: null, trim_end_at: null,
+        });
+        d.start = rep; changed = true;
+      }
     }
-    if (d.trim_end_at && d.trim_end_at < d.end) { d.end = d.trim_end_at; changed = true; }
+    if (d.trim_end_at && d.trim_end_at < d.end) {
+      removed.push({
+        start: d.trim_end_at, end: d.end,
+        text: textInRange(d.trim_end_at, d.end),
+        status: "remove",
+        reason: "قص ذيل — زبالة/تكرار بعد نهاية الجملة",
+        word_trim: null, internal_repeat_at: null, trim_end_at: null,
+      });
+      d.end = d.trim_end_at; changed = true;
+    }
     if (changed) {
       // Re-derive the displayed text from the words actually inside the trimmed
       // range (tight bounds — no leading-word leak from getWordsInRange's tolerance).
@@ -1984,6 +2256,14 @@ function bakeWithinBlockTrims(decisions, speechBlocks) {
       const t = kept.join(" ").trim();
       if (t) d.text = t;
     }
+  }
+  // أدرج الأجزاء المقصوصة كسقمنتات remove (نص غير فارغ فقط) ورتّب زمنياً —
+  // فيظهر التكرار أحمر على التايم لاين وخانة التفريغ بدل أن يختفي.
+  if (removed.length) {
+    for (const r of removed) {
+      if (r.text && r.end - r.start > 0.15) decisions.push(r);
+    }
+    decisions.sort((a, b) => (a.start ?? 0) - (b.start ?? 0));
   }
   return decisions;
 }
@@ -2388,11 +2668,47 @@ async function buildCaptionsStep(projectDir, decisions, speechBlocks, segmentMet
   }
 }
 
+// ───── حدّ معدّل على أغلى مسار في الموقع ─────
+// /api/process هو البوابة الوحيدة للمعالجة والتصدير (خطوة ٧ تنادي الرندر
+// داخلياً). بلا حدّ يقدر مستخدم واحد — أو سكربت — يطلق عشرات المعالجات
+// بالثانية فيغرق طابور الرندر ويحرق رصيده، حتى لو ما انهار الخادم.
+//
+// حدّان منفصلان لأن الكلفة مختلفة جذرياً:
+//   خطوات ٠–٥ (البايبلاين): ٦ نداءات لكل مشروع + إعادات محاولة ⇒ سقف سخيّ
+//   خطوات ٦–٧ (التصدير):    الأغلى (كروم بلا واجهة) ⇒ سقف أضيق
+// المفتاح = معرّف المستخدم لا الـIP، فشبكة مكتب كاملة ما تتعاقب بسبب واحد.
+const PIPELINE_LIMIT = { max: 60, windowMs: 10 * 60_000 };
+const EXPORT_LIMIT = { max: 30, windowMs: 10 * 60_000 };
+
 // Main processing endpoint
 export async function POST(request) {
   try {
-    const { projectId, step, captionStyle, hookStyle, skipMotion, headlineYPosition, headlineXPosition, headlineScale, headlineStyle, fontId, logoUrl, logoPosition, colorSettings, effectsSettings, backgroundOverlay, engine } = await request.json();
-    const projectDir = join(/*turbopackIgnore: true*/ process.cwd(), "projects", projectId);
+    const { projectId, step, captionStyle, captionTick, captionYPosition, captionScale, captionBlend, hlText, hlBg, hookStyle, skipMotion, headlineYPosition, headlineXPosition, headlineScale, headlineStyle, fontId, logoUrl, logoPosition, colorSettings, effectsSettings, backgroundOverlay, engine } = await request.json();
+
+    // الاستدعاء الداخلي (سيرفر → سيرفر) معفى: البايبلاين نفسه ينادي هذا المسار،
+    // وتحديده يعني كسر المعالجة لا حمايتها.
+    const isInternal = request.headers.get(INTERNAL_HEADER) === getInternalKey();
+    if (!isInternal) {
+      const rlUser = getSessionUser(request);
+      // الأدمن معفى (اختبار داخلي). بلا جلسة نرجع للـIP كاحتياط.
+      if (!rlUser || rlUser.role !== "admin") {
+        const who = rlUser?.id || "ip:" + clientIp(request);
+        const isExport = step === 6 || step === 7;
+        const allowed = rateLimit(
+          "process:" + (isExport ? "export" : "pipe") + ":" + who,
+          isExport ? EXPORT_LIMIT : PIPELINE_LIMIT,
+        );
+        if (!allowed) {
+          return NextResponse.json(
+            { error: isExport
+                ? "صدّرت فيديوهات كثيرة بوقت قصير — استريح شوي وجرّب بعد ١٠ دقائق."
+                : "طلبات كثيرة بوقت قصير — استريح شوي وجرّب بعد ١٠ دقائق." },
+            { status: 429 },
+          );
+        }
+      }
+    }
+    const projectDir = join(/*turbopackIgnore: true*/ PROJECTS_ROOT, projectId);
     const meta = JSON.parse(await readFile(join(projectDir, "meta.json"), "utf-8"));
     const inputPath = meta.inputPath;
 
@@ -2406,19 +2722,34 @@ export async function POST(request) {
           extractAudio(projectDir, inputPath),
           detectSilences(projectDir, inputPath),
         ]);
-        // حصة الفيديوهات: يُخصم فيديو واحد لكل مشروع عند أول معالجة
-        // (بعد ffprobe حتى نفحص حد المدة). الأدمن بلا حصة، والمشروع
-        // القديم بلا مالك ما يُخصم. لو الرفض: نوقف قبل حفظ meta فما يُحسب.
-        if (!meta.videoCharged && meta.ownerId) {
-          const owner = findUserById(meta.ownerId);
+        // حصة الفيديوهات — **حجز فقط، بلا خصم** (بعد ffprobe حتى نفحص حد المدة).
+        // الخصم الفعلي عند اكتمال step 5. الأدمن بلا حصة، والمشروع القديم بلا مالك
+        // ما يُفحص.
+        //
+        // ⚠️ القفل + إعادة قراءة meta من القرص + الحفظ الفوري إلزامية: بدونها
+        // نداءان متزامنان لـstep 0 (StrictMode بالتطوير، أو ضغطتان / تبويبان /
+        // تحديث الصفحة) يقرآن العلم "false" معاً — وهذا بالضبط ما جعل مستخدماً
+        // جديداً يشوف «خلّصت فيديوهات الشهر» على **أول فيديو** له.
+        const reserve = await withProjectLock(`charge:${projectId}`, async () => {
+          const metaPath = join(projectDir, "meta.json");
+          const fresh = JSON.parse(await readFile(metaPath, "utf-8"));
+          if (fresh.videoCharged || fresh.videoReserved || !fresh.ownerId) return { ok: true };
+          const owner = findUserById(fresh.ownerId);
           if (owner && owner.role !== "admin") {
-            const ch = chargeVideo(meta.ownerId, videoInfo?.duration || 0, projectId);
-            if (!ch.ok) {
-              return NextResponse.json({ error: ch.error }, { status: 402 });
-            }
+            const inFlight = await countReservedVideos(fresh.ownerId, projectId);
+            const chk = canChargeVideo(fresh.ownerId, videoInfo?.duration || 0, inFlight);
+            if (!chk.ok) return { ok: false, error: chk.error };
           }
-          meta.videoCharged = true;
+          fresh.videoReserved = true;
+          fresh.reservedAt = Date.now();
+          await writeJsonAtomic(metaPath, fresh); // الحجز دائم قبل أي نداء ثانٍ
+          return { ok: true };
+        });
+        if (!reserve.ok) {
+          return NextResponse.json({ error: reserve.error }, { status: 402 });
         }
+        meta.videoReserved = true;
+        meta.reservedAt = meta.reservedAt || Date.now();
         meta.videoInfo = videoInfo;
         meta.silences = silences;
         meta.currentStep = 1;
@@ -2456,6 +2787,10 @@ export async function POST(request) {
           let sb2 = [];
           try { sb2 = JSON.parse(await readFile(join(projectDir, "speech_blocks.json"), "utf-8")); } catch(e) {}
           const fs2 = buildFinalSegments(decisions, silences2, sb2);
+          try {
+            await trimSegmentTails(join(projectDir, "audio.wav"), fs2);
+            await syncDecisionsToSegments(projectDir, fs2);
+          } catch (e) { console.error("[TailTrim] تخطّي:", e?.message); }
           const sm2 = buildSegmentMeta(fs2, videoInfo2.fps);
           // Use last outputEnd (accounts for inter-segment gaps) — see Step 3 note.
           const dur2 = sm2.length > 0 ? sm2[sm2.length - 1].outputEnd : 0;
@@ -2479,6 +2814,12 @@ export async function POST(request) {
         let speechBlocks3 = [];
         try { speechBlocks3 = JSON.parse(await readFile(join(projectDir, "speech_blocks.json"), "utf-8")); } catch(e) {}
         const finalSegments = buildFinalSegments(decisions, silences, speechBlocks3);
+        // تشذيب الذيول بالطاقة النسبية — silencedetect عاجز عن البيئات الصاخبة.
+        try {
+          await trimSegmentTails(join(projectDir, "audio.wav"), finalSegments);
+          // المصدران يجب أن يتطابقا وإلا انزاح الكابشن عن الصوت تراكمياً.
+          await syncDecisionsToSegments(projectDir, finalSegments);
+        } catch (e) { console.error("[TailTrim] تخطّي:", e?.message); }
         const segmentMeta = buildSegmentMeta(finalSegments, videoInfo.fps);
         // totalDuration must match the true output end (includes 0.1s gaps between segments)
         // Old code summed only `s.duration` — ignored gaps, so totalDuration < last outputEnd,
@@ -2841,6 +3182,31 @@ export async function POST(request) {
         meta.status = "ready";
         result = { headlines, motionCodesGenerated: motionCodes.length };
 
+        // ───── نقطة الخصم الوحيدة: المعالجة اكتملت والمستخدم يفتح المحرّر ─────
+        // فشلت المعالجة قبل هنا (تفريغ / قص / موشن) ⇒ ما انخصم شي من حصته،
+        // ولو أعاد المحاولة وكمّلت يُخصم مرّة واحدة (videoCharged يحرسها).
+        // فشل الخصم نفسه (باقة انتهت بين البدء والنهاية) لا يحجب المحرّر —
+        // الشغل تمّ فعلاً، فنسجّله بالكونسول ولا نعاقب المستخدم.
+        const charged = await withProjectLock(`charge:${projectId}`, async () => {
+          const metaPath = join(projectDir, "meta.json");
+          let fresh;
+          try { fresh = JSON.parse(await readFile(metaPath, "utf-8")); } catch { return false; }
+          if (fresh.videoCharged || !fresh.ownerId) return false;
+          const owner = findUserById(fresh.ownerId);
+          if (owner && owner.role !== "admin") {
+            // المدة صفر: حدّها فُحص أصلاً عند الحجز في step 0.
+            const ch = chargeVideo(fresh.ownerId, 0, projectId);
+            if (!ch.ok) {
+              console.error("[credits] تعذّر خصم الفيديو بعد اكتمال المعالجة:", ch.error);
+              return false;
+            }
+          }
+          fresh.videoCharged = true;
+          await writeJsonAtomic(metaPath, fresh);
+          return true;
+        });
+        if (charged) meta.videoCharged = true;
+
         // Phase 3 follow-up: lay down auto-SFX cues now that motions +
         // b-rolls are placed. Heuristic only (no Claude call) — drops a
         // riser under the hook, a whoosh before each overlay, a hit on
@@ -2852,7 +3218,9 @@ export async function POST(request) {
           const fwdBase = `${reqUrl.protocol}//${reqUrl.host}`;
           fetch(`${fwdBase}/api/project/auto-sfx`, {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            // internalHeaders إلزامي — بدونه يرفضه الـ auth middleware ("سجّل دخولك")
+            // ويُبتلع الخطأ في .catch فما تتولّد الأصوات (الرايزر مو ينضاف).
+            headers: internalHeaders({ "Content-Type": "application/json" }),
             body: JSON.stringify({ projectId }),
           }).catch(() => {});
         } catch {}
@@ -2868,13 +3236,24 @@ export async function POST(request) {
         // of falling back to the IBM Plex hardcode (a previous bug).
         const reqUrl = new URL(request.url);
         const fwdBase = `${reqUrl.protocol}//${reqUrl.host}`;
+        // بناء الموشنات ذات الفيديو المدموج مسبقاً قبل الرندر. مع البصمة يكون
+        // هذا مجانياً حين لا شيء تغيّر (يرجع cached فوراً)، ويضمن أن التصدير لا
+        // يخرج أبداً بإطارات سوداء حتى لو لم يسبقه بناء بالخلفية.
+        try {
+          await fetch(`${fwdBase}/api/project/prebuild-motion-video`, {
+            method: "POST",
+            headers: internalHeaders({ "Content-Type": "application/json" }),
+            body: JSON.stringify({ projectId }),
+          }).then(r => r.json());
+        } catch (e) { console.error("prebuild-motion-video skipped:", e?.message); }
+
         const r = await fetch(`${fwdBase}/api/project/render-hyperframes`, {
           method: "POST",
           headers: internalHeaders({ "Content-Type": "application/json" }),
           // إصلاح فجوة الرندر: اللوقو + الألوان + الإفكتات كانت تصل هنا من
           // العميل ثم تُسقَط — نمررها للرندر حتى تظهر بالفيديو النهائي
           // مثل المعاينة (القاعدة الذهبية: المعاينة == الرندر).
-          body: JSON.stringify({ projectId, captionStyle, hookStyle, headlineStyle, fontId, headlineYPosition, headlineXPosition, headlineScale, logoUrl, logoPosition, colorSettings, effectsSettings, backgroundOverlay }),
+          body: JSON.stringify({ projectId, captionStyle, captionTick, captionYPosition, captionScale, captionBlend, hlText, hlBg, hookStyle, headlineStyle, fontId, headlineYPosition, headlineXPosition, headlineScale, logoUrl, logoPosition, colorSettings, effectsSettings, backgroundOverlay }),
         }).then(r => r.json()).catch(e => ({ error: e.message }));
         if (r?.error) {
           return NextResponse.json({ error: "فشل التصدير: " + r.error }, { status: 500 });
@@ -2895,6 +3274,6 @@ export async function POST(request) {
     return NextResponse.json({ step, ...result });
   } catch (err) {
     console.error("Process error:", err);
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return serverError("process", err);
   }
 }

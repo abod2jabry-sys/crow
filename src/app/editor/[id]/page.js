@@ -8,8 +8,9 @@ import AIChatPanel from "./components/AIChatPanel";
 import EditorTour from "./components/EditorTour";
 import VideoPlayer from "./components/VideoPlayer";
 import Timeline from "./components/Timeline";
+import ResizeHandle from "./components/ResizeHandle";
 import { useEditorStore, useEditorPersistence } from "@/lib/editor-store";
-import { CREDIT_COSTS, spendCredits } from "@/lib/credits-client";
+import { CREDIT_COSTS, ensureCredits, refreshCredits } from "@/lib/credits-client";
 
 export default function EditorPage({ params }) {
   const { id: projectId } = use(params);
@@ -22,6 +23,12 @@ export default function EditorPage({ params }) {
   // Each field is a selector; setSetting is a single stable action.
   const setSetting = useEditorStore((s) => s.setSetting);
   const captionStyle = useEditorStore((s) => s.captionStyle);
+  const captionTick = useEditorStore((s) => s.captionTick);
+  const captionYPosition = useEditorStore((s) => s.captionYPosition);
+  const captionScale = useEditorStore((s) => s.captionScale);
+  const captionBlend = useEditorStore((s) => s.captionBlend);
+  const hlText = useEditorStore((s) => s.hlText);
+  const hlBg = useEditorStore((s) => s.hlBg);
   const hookStyle = useEditorStore((s) => s.hookStyle);
   const headlineYPosition = useEditorStore((s) => s.headlineYPosition);
   const headlineXPosition = useEditorStore((s) => s.headlineXPosition);
@@ -35,6 +42,12 @@ export default function EditorPage({ params }) {
   const backgroundOverlay = useEditorStore((s) => s.backgroundOverlay);
   // Stable setter wrappers — components keep their existing setX(value) API
   const setCaptionStyle = useCallback((v) => setSetting("captionStyle", v), [setSetting]);
+  const setCaptionTick = useCallback((v) => setSetting("captionTick", v), [setSetting]);
+  const setCaptionYPosition = useCallback((v) => setSetting("captionYPosition", v), [setSetting]);
+  const setCaptionScale = useCallback((v) => setSetting("captionScale", v), [setSetting]);
+  const setCaptionBlend = useCallback((v) => setSetting("captionBlend", v), [setSetting]);
+  const setHlText = useCallback((v) => setSetting("hlText", v), [setSetting]);
+  const setHlBg = useCallback((v) => setSetting("hlBg", v), [setSetting]);
   const setHookStyle = useCallback((v) => setSetting("hookStyle", v), [setSetting]);
   const setHeadlineYPosition = useCallback((v) => setSetting("headlineYPosition", v), [setSetting]);
   const setHeadlineXPosition = useCallback((v) => setSetting("headlineXPosition", v), [setSetting]);
@@ -87,6 +100,35 @@ export default function EditorPage({ params }) {
 
   // V2 Layout state
   const [activeLeftPanel, setActiveLeftPanel] = useState("transcript");
+
+  // ── أحجام أقسام الواجهة (قابلة للسحب من الفواصل) ──
+  // video = null يعني «تلقائي» (السلوك الأصلي) حتى أول سحب. تُحفظ محلياً عند
+  // انتهاء السحب فقط (لا في كل فريم) وتبقى بين الجلسات.
+  const PANE_DEFAULTS = { left: 340, chat: 370, video: null };
+  const [paneSize, setPaneSize] = useState(PANE_DEFAULTS);
+  const paneRef = useRef(paneSize);
+  paneRef.current = paneSize;
+  const videoBoxRef = useRef(null);
+  const [winH, setWinH] = useState(900);
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem("ve_pane_sizes");
+      if (raw) setPaneSize((p) => ({ ...p, ...JSON.parse(raw) }));
+    } catch {}
+    const onResize = () => setWinH(window.innerHeight);
+    onResize();
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  // الحفظ مؤجَّل تكة واحدة: onDone يُستدعى فور onChange، وحالة React ما تكون
+  // انعكست بعد على paneRef (تُحدَّث في الرندر) — بلا التأجيل يُحفظ الحجم القديم
+  // (ظهر فعلياً في دبل-كليك الإرجاع: الشات رجع ٣٧٠ بينما المحفوظ بقي ٤٩٠).
+  const persistPanes = useCallback(() => {
+    setTimeout(() => {
+      try { localStorage.setItem("ve_pane_sizes", JSON.stringify(paneRef.current)); } catch {}
+    }, 0);
+  }, []);
+  const setPane = useCallback((key, v) => setPaneSize((p) => ({ ...p, [key]: v })), []);
 
   // colorSettings + effectsSettings now come from useEditorStore (above) — central + undoable
 
@@ -744,7 +786,11 @@ export default function EditorPage({ params }) {
   }, [seekTo]);
 
   // --- Execute AI actions from parsed response ---
-  const executeAIActions = useCallback(async (actions) => {
+  // selMotionIndex: فهرس الكليب الذي حدّده المستخدم صراحةً (من التايم لاين). حين
+  // يكون معرّفاً نستهدفه مباشرةً في تعديل/استبدال الموشن/البيرول بدل التخمين بأقرب
+  // وقت — كان التخمين يصيب موشناً مجاوراً فيعدّل/يحذف الغلط (شكوى المستخدم).
+  const executeAIActions = useCallback(async (actions, ctx = {}) => {
+    const selMotionIndex = Number.isInteger(ctx.selMotionIndex) ? ctx.selMotionIndex : null;
     let resultParts = [];
     // Dedup actions before executing. The agent loop sometimes calls the
     // same tool twice in a row (Claude wasn't sure the first attempt
@@ -770,7 +816,7 @@ export default function EditorPage({ params }) {
     });
     // Snapshot motionCodes ONCE before an AI turn that changes motion/broll, so a
     // single Ctrl+Z reverts everything the AI added/removed/replaced this turn.
-    const MOTION_MUTATING = new Set(["add_motion","add_broll_pexels","add_image","add_broll","remove_motion","remove_broll","regenerate_motion","replace_broll","edit_motion_text"]);
+    const MOTION_MUTATING = new Set(["add_motion","add_broll_pexels","add_image","add_broll","remove_motion","remove_broll","regenerate_motion","replace_broll","edit_motion_text","shift_overlay"]);
     if (actions.some(a => MOTION_MUTATING.has(a?.type))) pushMotionUndo();
     for (const action of actions) {
       switch (action.type) {
@@ -1011,7 +1057,7 @@ export default function EditorPage({ params }) {
             const time = action.time || 0;
             const duration = action.duration || 5;
             // توليد بيرول AI = أثقل عملية كردت — خصم قبل الإطلاق.
-            const brollCredit = await spendCredits(CREDIT_COSTS.brollAI, "broll-ai");
+            const brollCredit = await ensureCredits(CREDIT_COSTS.brollAI);
             if (!brollCredit.ok) { resultParts.push(`❌ رصيد الكردت غير كافٍ لتوليد بيرول AI — يحتاج ${CREDIT_COSTS.brollAI} كردت.`); break; }
             resultParts.push(`⏳ جاري توليد بي رول بالـ AI: "${action.description.substring(0, 60)}..." عند ${time.toFixed(1)}ث`);
 
@@ -1027,6 +1073,7 @@ export default function EditorPage({ params }) {
               })
             });
             const brollData = await brollRes.json();
+            refreshCredits();
 
             if (brollData.error) {
               // AI failed → auto-fallback to Pexels
@@ -1073,6 +1120,85 @@ export default function EditorPage({ params }) {
             resultParts.push(`✅ تم توليد البي رول بالـ AI وإضافته للتايملاين`);
           } catch(e) { resultParts.push("❌ فشل: " + e.message); }
           break;
+        case "enhance_audio":
+          // تحسين الصوت — مهمة خلفية على الطابور. الخصم يتم بالسيرفر.
+          try {
+            const er = await fetch("/api/project/enhance-resemble", {
+              method: "POST", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ projectId }),
+            });
+            const ed = await er.json();
+            refreshCredits();
+            if (ed.error) { resultParts.push("❌ " + ed.error); break; }
+            resultParts.push("✨ بدأ تحسين الصوت — بياخذ دقائق. لما يخلص افتح تبويب «الإعدادات» وقارن «قبل/بعد».");
+          } catch (e) { resultParts.push("❌ تعذّر بدء تحسين الصوت"); }
+          break;
+        case "propose_icons":
+          try {
+            const ir = await fetch("/api/project/icons/propose", {
+              method: "POST", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ projectId }),
+            });
+            const idata = await ir.json();
+            refreshCredits();
+            if (idata.error) { resultParts.push("❌ " + idata.error); break; }
+            const pr = await fetch(`/api/project?id=${projectId}`).then(r => r.json());
+            setProject(pr);
+            try { await handleSaveAndRebuild(); } catch (e) {}
+            resultParts.push(`✅ أضفت ${idata.icons?.length || 0} أيقونة متحركة`);
+          } catch (e) { resultParts.push("❌ تعذّر اقتراح الأيقونات"); }
+          break;
+        case "set_logo_position":
+          if (!logoUrl) { resultParts.push("❌ ما فيه لوقو مرفوع — ارفعه من تبويب «الإعدادات» أولاً"); break; }
+          setLogoPosition(action.position);
+          resultParts.push(`✅ حرّكت اللوقو (${action.position})`);
+          break;
+        case "remove_logo":
+          setLogoUrl(null);
+          resultParts.push("✅ شِلت اللوقو");
+          break;
+        case "apply_text_cleanup": {
+          // تطبيق تنظيف النص: حذف المقاطع الموافَق عليها دفعة واحدة ثم إعادة
+          // بناء المعاينة — فينعكس على التايم لاين والرندر معاً.
+          const ids = new Set((Array.isArray(action.segmentIds) ? action.segmentIds : []).map(String));
+          if (!ids.size) { resultParts.push("❌ ما فيه مقاطع محددة للحذف"); break; }
+          // ⚠️ لا نستعمل updateSegment + handleSaveAndRebuild هنا: الأخيرة تقرأ
+          // timelineItems من إغلاق الرندر، فالحفظ الفوري بعد setState يرسل
+          // الحالة **القديمة** ويضيع التنظيف بصمت. نبني الحمولة من نسخة
+          // محسوبة يدوياً ونحفظها مباشرة، ثم نحدّث الواجهة.
+          const nextItems = timelineItems.map((t) =>
+            ids.has(String(t.id)) && (t.type === "keep" || t.type === "remove")
+              ? { ...t, type: "remove" }
+              : t
+          );
+          const n = nextItems.filter((t, i) => t.type === "remove" && timelineItems[i].type === "keep").length;
+          if (!n) { resultParts.push("❌ ما لقيت المقاطع المطلوبة (أو محذوفة أصلاً)"); break; }
+          try {
+            pushUndo(timelineItems);            // Ctrl+Z يرجّع النص كما كان
+            const payload = {
+              projectId,
+              decisions: nextItems.filter((t) => t.type === "keep" || t.type === "remove")
+                .sort((a, b) => a.start - b.start)
+                .map((t) => ({ start: t.start, end: t.end, text: t.text, status: t.type, reason: t.reason })),
+              silences: nextItems.filter((t) => t.type === "silence")
+                .sort((a, b) => a.start - b.start)
+                .map((t) => ({ start: t.start, end: t.end, duration: t.end - t.start })),
+            };
+            const tr = await fetch("/api/project/update-timeline", {
+              method: "POST", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(payload),
+            });
+            const td = await tr.json();
+            if (td.error) throw new Error(td.error);
+            setTimelineItems(nextItems);
+            const pj = await fetch(`/api/project?id=${projectId}`).then((r) => r.json());
+            setProject(pj);
+            setPreviewVideoUrl(null);
+            setVideoKey(Date.now());
+            resultParts.push(`✅ نظّفت النص — حذفت ${n} مقطعاً. التغيير ظاهر بالتايم لاين والتصدير.`);
+          } catch (e) { resultParts.push("❌ تعذّر حفظ التنظيف: " + e.message); }
+          break;
+        }
         case "remove_gaps":
           // م١: احذف السكتات بين الجمل (≤0.2s) ثم أعد بناء المعاينة.
           try {
@@ -1088,6 +1214,55 @@ export default function EditorPage({ params }) {
             try { await handleSaveAndRebuild(); } catch (e) {}
             resultParts.push(`✅ شِلت الفراغات الطويلة وقرّبت الجمل (${gd.gapsRemoved || 0} سكتة)`);
           } catch (e) { resultParts.push("❌ فشل حذف الفراغات: " + e.message); }
+          break;
+        case "shift_overlay":
+          // تحريك عنصر بصري (موشن/بيرول/سبلت) لوقت جديد — بدون حذف/إعادة توليد.
+          try {
+            const idx = Number(action.motionIndex);
+            const codes = project?.motionCodes || [];
+            if (!Number.isInteger(idx) || idx < 0 || idx >= codes.length) {
+              resultParts.push("❌ ما لقيت العنصر المطلوب تحريكه");
+              break;
+            }
+            const newStart = Math.max(0, Number(action.newStartTime) || 0);
+            const shiftRes = await fetch("/api/project/update-broll", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ projectId, motionIndex: idx, customStartTime: newStart }),
+            });
+            const shiftData = await shiftRes.json();
+            if (shiftData.error) { resultParts.push("❌ " + shiftData.error); break; }
+            const d = await fetch(`/api/project?id=${projectId}`).then(r => r.json());
+            setProject(d);
+            try { await handleSaveAndRebuild(); } catch (e) {}
+            resultParts.push(`✅ حرّكت العنصر إلى الثانية ${newStart.toFixed(1)}`);
+          } catch (e) { resultParts.push("❌ فشل التحريك: " + e.message); }
+          break;
+        case "add_sfx":
+          try {
+            const sfxRes = await fetch("/api/project/upload-audio", {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ projectId, action: "add-library", kind: action.kind, startTime: action.time, volume: action.volume }),
+            });
+            const sfxData = await sfxRes.json();
+            if (sfxData.error) { resultParts.push("❌ " + sfxData.error); break; }
+            setProject(prev => ({ ...prev, audioTracks: sfxData.tracks }));
+            resultParts.push(`✅ أضفت مؤثراً صوتياً عند الثانية ${(Number(action.time) || 0).toFixed(1)}`);
+          } catch (e) { resultParts.push("❌ فشل إضافة المؤثر: " + e.message); }
+          break;
+        case "remove_sfx":
+          try {
+            const delRes = await fetch("/api/project/upload-audio", {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ projectId, action: "delete", trackId: action.trackId }),
+            });
+            const delData = await delRes.json();
+            if (delData.error) { resultParts.push("❌ " + delData.error); break; }
+            setProject(prev => ({ ...prev, audioTracks: delData.tracks }));
+            resultParts.push("✅ حذفت المؤثر الصوتي");
+          } catch (e) { resultParts.push("❌ فشل حذف المؤثر: " + e.message); }
           break;
         case "remove_motion":
           try {
@@ -1154,13 +1329,14 @@ export default function EditorPage({ params }) {
                 if (d < bestDist) { bestDist = d; bestIdx = i; }
               });
               if (bestIdx < 0) { resultParts.push("❌ ما لقيت موشن عند هذا الوقت"); setRegenerating(false); break; }
-              const motionCredit = await spendCredits(CREDIT_COSTS.motionAI, "motion-regen");
+              const motionCredit = await ensureCredits(CREDIT_COSTS.motionAI);
               if (!motionCredit.ok) { resultParts.push(`❌ رصيد الكردت غير كافٍ — يحتاج ${CREDIT_COSTS.motionAI} كردت.`); setRegenerating(false); break; }
               const r = await fetch("/api/project/regenerate-motion", {
                 method: "POST", headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ projectId, motionIndex: bestIdx, newDescription: action.newDescription }),
               });
               const rd = await r.json();
+              refreshCredits();
               if (rd.error) { resultParts.push("❌ فشل إعادة التوليد: " + rd.error); setRegenerating(false); break; }
               resultParts.push("✅ أعدت توليد الموشن");
             } else {
@@ -1176,23 +1352,29 @@ export default function EditorPage({ params }) {
             const codes = project?.motionCodes || [];
             const segs = project?.segmentData?.segments || [];
             const t = Number(action.time) || 0;
-            // أوجد فهرس البي رول/السبلت الأقرب للوقت المطلوب (بند ٢: split يُطابَق أيضاً).
+            // الكليب المحدّد صراحةً يفوز — يستهدف بالضبط ما ضغط عليه المستخدم.
             let bestIdx = -1, bestDist = Infinity;
-            codes.forEach((m, i) => {
-              if (m.type !== "broll" && m.type !== "split") return;
-              const seg = segs[m.segmentIndex];
-              const s = m.customStartTime != null ? m.customStartTime : (m.originalStartTime ?? seg?.start ?? 0);
-              const d = Math.abs(s - t);
-              if (d < bestDist) { bestDist = d; bestIdx = i; }
-            });
+            if (selMotionIndex != null && (codes[selMotionIndex]?.type === "broll" || codes[selMotionIndex]?.type === "split")) {
+              bestIdx = selMotionIndex;
+            } else {
+              // وإلا أوجد فهرس البي رول/السبلت الأقرب للوقت المطلوب (split يُطابَق أيضاً).
+              codes.forEach((m, i) => {
+                if (m.type !== "broll" && m.type !== "split") return;
+                const seg = segs[m.segmentIndex];
+                const s = m.customStartTime != null ? m.customStartTime : (m.originalStartTime ?? seg?.start ?? 0);
+                const d = Math.abs(s - t);
+                if (d < bestDist) { bestDist = d; bestIdx = i; }
+              });
+            }
             if (bestIdx < 0) { resultParts.push("❌ ما لقيت بي رول عند هذا الوقت"); break; }
-            const pexelsCredit = await spendCredits(CREDIT_COSTS.brollPexels, "broll-replace");
+            const pexelsCredit = await ensureCredits(CREDIT_COSTS.brollPexels);
             if (!pexelsCredit.ok) { resultParts.push(`❌ رصيد الكردت غير كافٍ — يحتاج ${CREDIT_COSTS.brollPexels} كردت.`); break; }
             const r = await fetch("/api/project/replace-broll", {
               method: "POST", headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ projectId, motionIndex: bestIdx, newKeywords: action.keywords || "relevant scene" }),
             });
             const rd = await r.json();
+            refreshCredits();
             if (rd.error) { resultParts.push("❌ فشل الاستبدال: " + rd.error); break; }
             const proj = await fetch(`/api/project?id=${projectId}`).then(x => x.json()); setProject(proj);
             try { await handleSaveAndRebuild(); } catch(e) {}
@@ -1207,14 +1389,19 @@ export default function EditorPage({ params }) {
             const codes = project?.motionCodes || [];
             const segs = project?.segmentData?.segments || [];
             const t = Number(action.time) || 0;
+            // الموشن المحدّد صراحةً يفوز على التخمين بأقرب وقت.
             let bestIdx = -1, bestDist = Infinity;
-            codes.forEach((m, i) => {
-              if (m.type !== "motion") return;
-              const seg = segs[m.segmentIndex];
-              const s = m.customStartTime != null ? m.customStartTime : (m.originalStartTime ?? seg?.start ?? 0);
-              const d = Math.abs(s - t);
-              if (d < bestDist) { bestDist = d; bestIdx = i; }
-            });
+            if (selMotionIndex != null && codes[selMotionIndex]?.type === "motion") {
+              bestIdx = selMotionIndex;
+            } else {
+              codes.forEach((m, i) => {
+                if (m.type !== "motion") return;
+                const seg = segs[m.segmentIndex];
+                const s = m.customStartTime != null ? m.customStartTime : (m.originalStartTime ?? seg?.start ?? 0);
+                const d = Math.abs(s - t);
+                if (d < bestDist) { bestDist = d; bestIdx = i; }
+              });
+            }
             if (bestIdx < 0) { resultParts.push("❌ ما لقيت موشن عند هذا الوقت"); break; }
             const r = await fetch("/api/project/edit-motion-text", {
               method: "POST", headers: { "Content-Type": "application/json" },
@@ -1236,6 +1423,54 @@ export default function EditorPage({ params }) {
             window.dispatchEvent(new CustomEvent("hf:project-changed"));
             resultParts.push(`✅ عدّلت نص الموشن إلى: «${rd.wordsText || action.newText || ""}»`);
           } catch(e) { resultParts.push("❌ فشل تعديل نص الموشن: " + e.message); }
+          break;
+        }
+        case "edit_motion_image": {
+          // ن١: تبديل صورة الموشن المحدّد فقط (جراحي) — بحث ذكي (ترجمة+اختيار بصري)
+          // ثم edit-motion-text مع imageUrl (يحفظ النص/القالب). fallback لموشن الـ AI.
+          try {
+            const codes = project?.motionCodes || [];
+            const segs = project?.segmentData?.segments || [];
+            const t = Number(action.time) || 0;
+            let bestIdx = -1, bestDist = Infinity;
+            if (selMotionIndex != null && codes[selMotionIndex]?.type === "motion") {
+              bestIdx = selMotionIndex;
+            } else {
+              codes.forEach((m, i) => {
+                if (m.type !== "motion") return;
+                const seg = segs[m.segmentIndex];
+                const s = m.customStartTime != null ? m.customStartTime : (m.originalStartTime ?? seg?.start ?? 0);
+                const d = Math.abs(s - t);
+                if (d < bestDist) { bestDist = d; bestIdx = i; }
+              });
+            }
+            if (bestIdx < 0) { resultParts.push("❌ ما لقيت موشن عند هذا الوقت"); break; }
+            const q = (action.query || "").trim();
+            if (!q) { resultParts.push("❌ ما فهمت أي صورة تبي — وضّح الطلب"); break; }
+            // بحث ذكي عن أنسب صورة.
+            const si = await fetch("/api/project/smart-image", {
+              method: "POST", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ projectId, query: q }),
+            }).then(x => x.json()).catch(() => ({}));
+            if (!si.imageUrl) { resultParts.push("❌ ما لقيت صورة مناسبة للطلب"); break; }
+            // تبديل جراحي: قالب فيه صورة → edit-motion-text؛ موشن AI → edit-motion.
+            const r = await fetch("/api/project/edit-motion-text", {
+              method: "POST", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ projectId, motionIndex: bestIdx, imageUrl: si.imageUrl }),
+            });
+            let rd = await r.json();
+            if (rd.error) {
+              const r2 = await fetch("/api/project/edit-motion", {
+                method: "POST", headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ projectId, motionIndex: bestIdx, imageUrl: si.imageUrl }),
+              });
+              const rd2 = await r2.json();
+              if (rd2.error) { resultParts.push("⚠️ " + (rd2.error || rd.error)); break; }
+            }
+            const proj = await fetch(`/api/project?id=${projectId}`).then(x => x.json()); setProject(proj);
+            window.dispatchEvent(new CustomEvent("hf:project-changed"));
+            resultParts.push(`✅ بدّلت صورة الموشن (بحث: «${si.query || q}»)`);
+          } catch(e) { resultParts.push("❌ فشل تبديل صورة الموشن: " + e.message); }
           break;
         }
         case "enable_hook":
@@ -1362,7 +1597,7 @@ export default function EditorPage({ params }) {
         case "rerender":
           try {
             setRendering(true);
-            await fetch("/api/process", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({projectId, step: 7, captionStyle, hookStyle, headlineYPosition, headlineStyle, fontId, logoUrl, logoPosition, colorSettings, effectsSettings, backgroundOverlay}) });
+            await fetch("/api/process", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({projectId, step: 7, captionStyle, captionTick, captionYPosition, captionScale, captionBlend, hlText, hlBg, hookStyle, headlineYPosition, headlineStyle, fontId, logoUrl, logoPosition, colorSettings, effectsSettings, backgroundOverlay}) });
             resultParts.push("⏳ بدأ التصدير — تابع النسبة بالأعلى");
           } catch(e) { resultParts.push("❌ فشل: " + e.message); }
           break;
@@ -1395,7 +1630,7 @@ export default function EditorPage({ params }) {
         case "export":
           setRendering(true);
           try {
-            await fetch("/api/process", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({projectId, step: 7, captionStyle, hookStyle, headlineYPosition, headlineStyle, fontId, logoUrl, logoPosition, colorSettings, effectsSettings, backgroundOverlay}) });
+            await fetch("/api/process", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({projectId, step: 7, captionStyle, captionTick, captionYPosition, captionScale, captionBlend, hlText, hlBg, hookStyle, headlineYPosition, headlineStyle, fontId, logoUrl, logoPosition, colorSettings, effectsSettings, backgroundOverlay}) });
             resultParts.push("⏳ بدأ التصدير");
           } catch(e) { resultParts.push("❌ " + e.message); }
           break;
@@ -1465,8 +1700,11 @@ export default function EditorPage({ params }) {
       const c = _selClip;
       const startS = typeof c.start === "number" ? c.start.toFixed(2) : "?";
       const endS = typeof c.end === "number" ? c.end.toFixed(2) : startS;
-      enhancedCmd = `[المقطع المحدّد: kind=${c.kind || "segment"} time=${startS}–${endS}s text="${(c.text || "").slice(0, 200)}"]\n${enhancedCmd}`;
+      const miTag = Number.isInteger(c.motionIndex) ? ` motionIndex=${c.motionIndex}` : "";
+      enhancedCmd = `[المقطع المحدّد: kind=${c.kind || "segment"}${miTag} time=${startS}–${endS}s text="${(c.text || "").slice(0, 200)}"]\n${enhancedCmd}`;
     }
+    // الفهرس المحدّد يُمرَّر للمنفّذ ليستهدف الكليب الصحيح بدل التخمين بأقرب وقت.
+    const _selMotionIndex = (_selClip && Number.isInteger(_selClip.motionIndex)) ? _selClip.motionIndex : null;
     if (typeof window !== "undefined" && window.__chatPendingFiles?.length > 0) {
       // ك٢: لو فيه كليب محدّد (بي رول/سبلت)، الملف المرفوع يستبدله بدل ما يُضاف
       // جديد — استعمل فهرسه ووقته. وإلا أضِف جديد عند المؤشر.
@@ -1524,6 +1762,8 @@ export default function EditorPage({ params }) {
         body: JSON.stringify({ projectId, command: finalCmd, segments: timelineItems, chatHistory: aiMessages }),
         signal: controller.signal,
       });
+      // 503 = المزوّد نفسه غير متاح (رصيد/حد طلبات) → السقوط لمزوّد ثانٍ
+      // بلا فائدة، وكان يحوّل خطأً مفهوماً إلى رسالة أسوأ. نمرّرها كما هي.
       if (!res.ok && res.status === 500) {
         // Agent failed (e.g. ANTHROPIC_API_KEY missing) → try OpenRouter fallback
         console.warn("[AI] Agent endpoint failed, falling back to ai-command");
@@ -1593,7 +1833,7 @@ export default function EditorPage({ params }) {
 
         // Execute actions
         const executedActions = actions.filter(a => a.type !== "message");
-        const resultParts = await executeAIActions(actions);
+        const resultParts = await executeAIActions(actions, { selMotionIndex: _selMotionIndex });
 
         // Build final message
         const allParts = [];
@@ -1615,7 +1855,7 @@ export default function EditorPage({ params }) {
           setAiMessages(prev => [...prev, { role: "ai", text: "❌ " + data.error }]);
         } else {
           const actions = data.actions || [];
-          const resultParts = await executeAIActions(actions);
+          const resultParts = await executeAIActions(actions, { selMotionIndex: _selMotionIndex });
           const executedActions = actions.filter(a => a.type !== "message");
           // Detect an empty or unhelpful response (the agent should never
           // ship a "couldn't analyze" wall of text per its prompt). If we
@@ -1684,6 +1924,35 @@ export default function EditorPage({ params }) {
     fetchProject();
   }, [projectId]);
 
+  // ── اقتراح لقطات تلقائي أول ما يُفتح المشروع ──
+  // يملأ «المعرض» بـ١٥ لقطة مناسبة لموضوع الفيديو وموزّعة على طوله كامل،
+  // يسحب منها المستخدم اللي يعجبه. **ما تُوضع على التايم لاين** — اقتراح فقط.
+  // السيرفر يختمها بـ meta.shelfSuggestedAt فتشتغل مرّة واحدة لكل مشروع مهما
+  // أعاد الفتح (لا استهلاك متكرر لـClaude/Pexels).
+  const suggestedRef = useRef(false);
+  useEffect(() => {
+    if (!projectId || !project || suggestedRef.current) return;
+    // ‎/api/project‎ يفرد meta.json على المستوى الأول (‎{...meta}‎) فالعلم هنا مباشرة.
+    if (project.shelfSuggestedAt) { suggestedRef.current = true; return; }
+    // ننتظر جاهزية التفريغ — بلا كابشن ما فيه أساس للاقتراح.
+    if (!project.captions?.length && !project.segmentData?.segments?.length) return;
+    suggestedRef.current = true;
+    (async () => {
+      try {
+        const r = await fetch("/api/project/suggest-shelf", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ projectId }),
+        });
+        const d = await r.json();
+        if (d?.added > 0) {
+          const fresh = await fetch(`/api/project?id=${projectId}`).then((x) => x.json());
+          if (fresh && !fresh.error) setProject(fresh);
+          toast.info(`💡 اقترحت ${d.added} لقطة في المعرض — اسحب اللي يعجبك`);
+        }
+      } catch (e) { console.warn("[suggest-shelf]", e); }
+    })();
+  }, [projectId, project, toast]);
+
   // Auto AI review on first load — REMOVED. This path used the legacy
   // /api/project/ai-review (OpenRouter) which falls back to the literal
   // string "ما قدرت أحلل المشروع" when the key is missing or the call
@@ -1705,6 +1974,8 @@ export default function EditorPage({ params }) {
           if (data.progress !== undefined) {
             setRenderProgress(data.progress);
             if (data.status === 'rendering') setExportStage(`جاري التصدير: ${data.progress}%`);
+            // الخادم مشغول بتصديرات أخرى — دورك محفوظ ويبدأ تلقائياً.
+            else if (data.status === 'queued') setExportStage(`في الطابور — ترتيبك ${data.position || 1}`);
             else if (data.status === 'success') {
               setRenderProgress(100);
               // Cache-bust by ms timestamp. Without this a re-render finishes
@@ -1756,7 +2027,7 @@ export default function EditorPage({ params }) {
     try {
       const res = await fetch("/api/process", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ projectId, step: 7, captionStyle, hookStyle, headlineYPosition: headlineYPosition || 0, headlineStyle: headlineStyle || "dark", fontId: fontId || "ibm-plex", logoUrl: logoUrl || null, logoPosition: logoPosition || "top-right", colorSettings: colorSettings || null, effectsSettings: effectsSettings || null, backgroundOverlay: backgroundOverlay || null, skipMotion: true })
+        body: JSON.stringify({ projectId, step: 7, captionStyle, captionTick, captionYPosition, captionScale, captionBlend, hlText, hlBg, hookStyle, headlineYPosition: headlineYPosition || 0, headlineStyle: headlineStyle || "dark", fontId: fontId || "ibm-plex", logoUrl: logoUrl || null, logoPosition: logoPosition || "top-right", colorSettings: colorSettings || null, effectsSettings: effectsSettings || null, backgroundOverlay: backgroundOverlay || null, skipMotion: true })
       });
       const data = await res.json();
       if (data.error) throw new Error(data.error);
@@ -1956,10 +2227,9 @@ export default function EditorPage({ params }) {
 
   if (!project) return <div style={{ padding: 40, textAlign: "center", color: "var(--text-secondary)" }}>المشروع غير موجود</div>;
 
-  const selectedItem = selectedItemIdx !== null ? timelineItems[selectedItemIdx] : null;
 
   return (
-    <div className="editor-layout-v2">
+    <div className="editor-layout-v2" style={{ "--left-panel-w": `${paneSize.left}px` }}>
       <toast.ToastContainer />
 
       {/* Icon Bar (rightmost in RTL) */}
@@ -1970,10 +2240,10 @@ export default function EditorPage({ params }) {
         activePanel={activeLeftPanel}
         onClose={() => setActiveLeftPanel(null)}
         panelProps={{
-          projectId, project, setProject, toast,
+          projectId, project, setProject, toast, setVideoKey,
           timelineItems, effectiveOriginalTime, updateSegment, seekTo, setSelectedItemIdx, removeWordsRange, restoreWordsRange,
           generatingBroll, regenerating, setRegenerating,
-          captionStyle, setCaptionStyle, hookStyle, setHookStyle, headlineYPosition, setHeadlineYPosition, headlineXPosition, setHeadlineXPosition, headlineScale, setHeadlineScale, headlineStyle, setHeadlineStyle,
+          captionStyle, setCaptionStyle, captionTick, setCaptionTick, captionYPosition, setCaptionYPosition, captionScale, setCaptionScale, captionBlend, setCaptionBlend, hlText, setHlText, hlBg, setHlBg, hookStyle, setHookStyle, headlineYPosition, setHeadlineYPosition, headlineXPosition, setHeadlineXPosition, headlineScale, setHeadlineScale, headlineStyle, setHeadlineStyle,
           fontId, setFontId,
           logoUrl, setLogoUrl, logoPosition, setLogoPosition,
           rendering, setRendering, renderProgress, setRenderProgress,
@@ -1987,10 +2257,29 @@ export default function EditorPage({ params }) {
         }}
       />
 
+      {/* فاصل: عرض اللوحة الجانبية (الاتجاه يُقاس تلقائياً من موضع اللوحة) */}
+      {activeLeftPanel && (
+        <ResizeHandle
+          axis="x" dir={1} target=".left-panel" value={paneSize.left} min={260} max={640}
+          defaultValue={PANE_DEFAULTS.left}
+          onChange={(v) => setPane("left", v)} onDone={persistPanes}
+          title="اسحب لتغيير عرض اللوحة · دبل-كليك للافتراضي"
+        />
+      )}
+
       {/* Center area */}
       <div className="editor-center">
         {/* Video */}
-        <div style={{ flex: "0 0 auto", maxHeight: "55vh", overflow: "hidden" }}>
+        <div
+          ref={videoBoxRef}
+          className="video-pane"
+          style={{
+            flex: "0 0 auto",
+            height: paneSize.video ? `${paneSize.video}px` : undefined,
+            maxHeight: paneSize.video ? "none" : "55vh",
+            overflow: "hidden",
+          }}
+        >
           <VideoPlayer
             projectId={projectId} videoKey={videoKey}
             showOriginal={showOriginal} setShowOriginal={setShowOriginal}
@@ -2003,7 +2292,14 @@ export default function EditorPage({ params }) {
             undoStackLen={undoStack.length + (useEditorStore.temporal.getState().pastStates.length || 0)} redoStackLen={redoStack.length + (useEditorStore.temporal.getState().futureStates.length || 0)}
             handleSplitAtTime={handleSplitAtTime} seekTo={seekTo}
             project={project} setProject={setProject}
+            pushMotionUndo={pushMotionUndo}
             captionStyle={captionStyle}
+            captionTick={captionTick}
+            captionYPosition={captionYPosition}
+            captionScale={captionScale}
+            captionBlend={captionBlend}
+            hlText={hlText}
+            hlBg={hlBg}
             hookStyle={hookStyle}
             headlineStyle={headlineStyle}
             fontId={fontId}
@@ -2024,30 +2320,21 @@ export default function EditorPage({ params }) {
         </div>
 
 
-        {/* Segment editor inline */}
-        {selectedItem && (
-          <div style={{ display: "flex", alignItems: "center", gap: "10px", padding: "5px 10px", background: "rgba(18,18,26,0.8)", backdropFilter: "blur(12px)", border: "1px solid rgba(255,255,255,0.08)", borderRadius: "8px", flexWrap: "wrap", flexShrink: 0 }}>
-            <span style={{ fontSize: "10px", color: "var(--text-tertiary)", maxWidth: "100px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{selectedItem.text}</span>
-            <select className="input" style={{ padding: "2px 4px", fontSize: "10px", width: "auto" }} value={selectedItem.type} onChange={(e) => updateSegment(selectedItem.id, "type", e.target.value)}>
-              <option value="keep">مبقى</option>
-              <option value="remove">محذوف</option>
-              <option value="silence">صمت</option>
-            </select>
-            <div style={{ display: "flex", alignItems: "center", gap: "2px" }}>
-              <span style={{ fontSize: "8px", color: "var(--text-tertiary)" }}>من</span>
-              <button className="btn btn-sm btn-secondary" style={{ padding: "1px 4px", fontSize: "9px" }} onClick={() => updateSegment(selectedItem.id, "start", selectedItem.start - 0.1)}>-</button>
-              <span style={{ fontSize: "9px", minWidth: "36px", textAlign: "center" }}>{formatTime(selectedItem.start)}</span>
-              <button className="btn btn-sm btn-secondary" style={{ padding: "1px 4px", fontSize: "9px" }} onClick={() => updateSegment(selectedItem.id, "start", selectedItem.start + 0.1)}>+</button>
-            </div>
-            <div style={{ display: "flex", alignItems: "center", gap: "2px" }}>
-              <span style={{ fontSize: "8px", color: "var(--text-tertiary)" }}>إلى</span>
-              <button className="btn btn-sm btn-secondary" style={{ padding: "1px 4px", fontSize: "9px" }} onClick={() => updateSegment(selectedItem.id, "end", selectedItem.end - 0.1)}>-</button>
-              <span style={{ fontSize: "9px", minWidth: "36px", textAlign: "center" }}>{formatTime(selectedItem.end)}</span>
-              <button className="btn btn-sm btn-secondary" style={{ padding: "1px 4px", fontSize: "9px" }} onClick={() => updateSegment(selectedItem.id, "end", selectedItem.end + 0.1)}>+</button>
-            </div>
-            <button style={{ background: "none", border: "none", color: "var(--text-tertiary)", cursor: "pointer", fontSize: "12px", padding: "0 2px" }} onClick={() => setSelectedItemIdx(null)}>✕</button>
-          </div>
-        )}
+        {/* فاصل: ارتفاع الفيديو مقابل التايم لاين (السحب لتحت = فيديو أكبر) */}
+        <ResizeHandle
+          axis="y" dir={1} target=".video-pane"
+          value={paneSize.video ?? (videoBoxRef.current?.offsetHeight || 320)}
+          /* أرضية 480 تحمي من نافذة/لوحة بارتفاع صفر (innerHeight=0) فينحصر
+             الفيديو عند حدّ صغير ولا يتوسّع. */
+          min={160} max={Math.max(480, winH * 0.72)}
+          defaultValue={PANE_DEFAULTS.video}
+          onChange={(v) => setPane("video", v)} onDone={persistPanes}
+          title="اسحب لتغيير ارتفاع الفيديو · دبل-كليك للافتراضي"
+        />
+
+        {/* شريط تعديل المقطع المحدَّد أُزيل بطلب المستخدم — كان يكرّر ما توفّره
+            قائمة كليك-اليمين (إبقاء/استبعاد) ومقابض التايم لاين (ضبط البداية
+            والنهاية بالسحب)، ويأخذ مساحة رأسية دائمة فوق التايم لاين. */}
 
         <Timeline
           projectId={projectId} project={project} setProject={setProject}
@@ -2080,8 +2367,16 @@ export default function EditorPage({ params }) {
         />
       </div>
 
+      {/* فاصل: عرض الشات (الاتجاه يُقاس تلقائياً من موضع الشات) */}
+      <ResizeHandle
+        axis="x" dir={-1} target='[data-tour="chat"]' value={paneSize.chat} min={280} max={720}
+        defaultValue={PANE_DEFAULTS.chat}
+        onChange={(v) => setPane("chat", v)} onDone={persistPanes}
+        title="اسحب لتغيير عرض الشات · دبل-كليك للافتراضي"
+      />
+
       {/* AI Chat — always visible, right side (طلب المستخدم: أعرض) */}
-      <div data-tour="chat" style={{ display: "flex", flexDirection: "column", width: "370px", minWidth: "320px", borderRight: "1px solid var(--border)", background: "var(--bg-secondary)", overflow: "hidden", flexShrink: 0 }}>
+      <div data-tour="chat" style={{ display: "flex", flexDirection: "column", width: `${paneSize.chat}px`, minWidth: "280px", borderRight: "1px solid var(--border)", background: "var(--bg-secondary)", overflow: "hidden", flexShrink: 0 }}>
         <div style={{ padding: "8px 12px", borderBottom: "1px solid var(--border)", display: "flex", alignItems: "center", gap: "6px" }}>
           <span style={{ fontWeight: 700, fontSize: "13px" }}>⚡ مساعد AI</span>
         </div>

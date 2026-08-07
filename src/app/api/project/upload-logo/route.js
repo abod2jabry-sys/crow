@@ -7,7 +7,10 @@
  * state and the Remotion composition renders it as a corner overlay.
  */
 
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { NextResponse } from "next/server";
+import { serverError } from "@/lib/api-error";
+import { denyIfNotOwner } from "@/lib/ownership";
 import { writeFile } from "fs/promises";
 import { join } from "path";
 
@@ -21,15 +24,22 @@ export async function POST(request) {
     if (!projectId || !file) {
       return NextResponse.json({ error: "projectId و file مطلوبين" }, { status: 400 });
     }
-    const projectDir = join(process.cwd(), "projects", String(projectId));
+    // multipart لا تمرّ ببوابة الملكية بالـmiddleware (تقرأ JSON فقط) — نفحص هنا.
+    const denied = await denyIfNotOwner(NextResponse, request, String(projectId));
+    if (denied) return denied;
+
+    const projectDir = join(PROJECTS_ROOT, String(projectId));
     const buffer = Buffer.from(await file.arrayBuffer());
-    const ext = (file.name.split(".").pop() || "png").toLowerCase();
+    // الامتداد يجي من اسم ملف العميل — لولا التعقيم يقدر يحمل «/../» فيكتب
+    // خارج مجلد المشروع. نقبل صور فقط.
+    const rawExt = (String(file.name || "").split(".").pop() || "png").toLowerCase();
+    const ext = ["png", "jpg", "jpeg", "webp", "svg"].includes(rawExt) ? rawExt : "png";
     const filename = `logo.${ext}`;
     const filePath = join(projectDir, filename);
     await writeFile(filePath, buffer);
     return NextResponse.json({ success: true, filename });
   } catch (err) {
     console.error("upload-logo error:", err);
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return serverError("project/upload-logo", err);
   }
 }

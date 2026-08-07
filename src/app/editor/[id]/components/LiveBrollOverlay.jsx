@@ -13,10 +13,9 @@
 //   2. نزول/طلوع المتحدث مع سلاسل السبلت (transform على فيديو المتحدث خارج
 //      الـ iframe) — توقيته من computeSplitRuns المشترك مع الرندر.
 
-import { useEffect, useMemo, useRef } from "react";
-import { computeOverlayPlan, computeSplitRuns } from "@/lib/overlay-timing";
-
-const FADE_SEC = 0.18; // نفس قيمة الطبقة وtweens الرندر على #cut
+import { useCallback, useEffect, useMemo, useRef } from "react";
+import { computeOverlayPlan } from "@/lib/overlay-timing";
+import { TRANSITION_BLEND } from "@/lib/broll-layer";
 
 export default function LiveBrollOverlay({ project, projectId, currentTime, isPlaying }) {
   const segments = project?.segmentData?.segments || [];
@@ -30,16 +29,23 @@ export default function LiveBrollOverlay({ project, projectId, currentTime, isPl
     [motionCodes, segments, fps, allSplit]
   );
   const hasClips = plan.brolls.some((b) => b.m?.filename);
-  const totalSec = useMemo(
-    () => segments.reduce((s, seg) => Math.max(s, seg.outputEnd ?? 0), 0),
-    [segments]
-  );
 
   // كسر كاش الـ iframe عند تغيّر البيانات الفعلي فقط (المسار نفسه no-store،
   // لكن تغيير src يجبر إعادة التحميل عندما تتغيّر الخطة في حالة React).
   const layerVersion = useMemo(() => {
+    // ⚠️ البصمة لازم تشمل **كل** ما يؤثّر في شكل الطبقة — لا التوقيت فقط.
+    // كان `transform` (الحجم/الإزاحة/الدوران) خارجها، فتغيير حجم لقطة يُحفظ
+    // على القرص ويظهر في الرندر لكن **المعاينة ما تتحدّث أبداً** (نفس src
+    // ⇒ لا إعادة تحميل للـiframe). النتيجة: المستخدم يسحب السلايدر وما يشوف
+    // شيئاً فيظنّ الميزة معطّلة — وهي شغّالة وغير مرئية.
+    //
+    // ونستعمل `transformSavedAt` (ختم يُضرب **بعد** نجاح الحفظ) لا قيمة
+    // التحويل الحيّة: المسار يقرأ القرص، فلو أعدنا التحميل مع كل حركة سلايدر
+    // لقرأ القيمة القديمة (الحفظ لم يتم بعد) وبقيت المعاينة على القديم. بالختم
+    // تُعاد الطبقة **مرّة واحدة بعد الحفظ** فتقرأ القيمة الصحيحة.
+    const tfSig = (m) => m?.transformSavedAt || "";
     const sig = plan.brolls
-      .map((b) => `${b.m?.filename}|${b.startSec.toFixed(2)}|${b.endSec.toFixed(2)}`)
+      .map((b) => `${b.m?.filename}|${b.startSec.toFixed(2)}|${b.endSec.toFixed(2)}|${b.m?.transition || ""}|${tfSig(b.m)}`)
       .join(",");
     let h = 0;
     for (let i = 0; i < sig.length; i++) h = ((h << 5) - h + sig.charCodeAt(i)) | 0;
@@ -48,6 +54,10 @@ export default function LiveBrollOverlay({ project, projectId, currentTime, isPl
 
   // ───── قيادة الـ iframe (نمط HyperframesMotionOverlay) ─────
   const iframeRef = useRef(null);
+  // إطار ثانٍ للومضات فقط. سببه أن mix-blend-mode لا يعبر حدود الـiframe ولا
+  // سياق التكديس: الدمج يُطبَّق على هذا الإطار **نفسه**، فيدمج مع الفيديو
+  // والبي رول تحته. (داخل إطار البي رول كان أسود الومضة يُرسم صلباً.)
+  const transRef = useRef(null);
   const readyRef = useRef(false);
   const ctRef = useRef(currentTime);
   ctRef.current = currentTime;
@@ -57,7 +67,10 @@ export default function LiveBrollOverlay({ project, projectId, currentTime, isPl
   useEffect(() => {
     const onMsg = (e) => {
       if (e.data?.type !== "hf-ready" || e.data?.layer !== "broll") return;
-      if (iframeRef.current?.contentWindow !== e.source) return;
+      // الإطاران يبثّان نفس الرسالة — نردّ على مَن أرسل فقط.
+      const mine = e.source === iframeRef.current?.contentWindow
+        || e.source === transRef.current?.contentWindow;
+      if (!mine) return;
       readyRef.current = true;
       e.source.postMessage({ type: playingRef.current ? "play" : "seek", time: ctRef.current }, "*");
     };
@@ -65,52 +78,24 @@ export default function LiveBrollOverlay({ project, projectId, currentTime, isPl
     return () => window.removeEventListener("message", onMsg);
   }, []);
 
-  useEffect(() => {
-    iframeRef.current?.contentWindow?.postMessage({ type: "seek", time: currentTime }, "*");
-  }, [currentTime]);
+  // الطبقتان تُقادان بنفس الزمن حرفياً — أي انفصال يعني ومضة في غير لحظتها.
+  const postBoth = useCallback((msg) => {
+    iframeRef.current?.contentWindow?.postMessage(msg, "*");
+    transRef.current?.contentWindow?.postMessage(msg, "*");
+  }, []);
 
   useEffect(() => {
-    iframeRef.current?.contentWindow?.postMessage(
-      { type: isPlaying ? "play" : "pause", time: ctRef.current }, "*"
-    );
-  }, [isPlaying]);
+    postBoth({ type: "seek", time: currentTime });
+  }, [currentTime, postBoth]);
 
-  // ───── نزول المتحدث مع سلاسل السبلت ─────
-  // نفس سلاسل الرندر (computeSplitRuns) ونفس منحنى tweens #cut: نزول فوري لو
-  // السلسلة من بداية الفيديو، تدرّج FADE_SEC عند الحدود، بقاء نازلاً حتى نهاية
-  // الفيديو لو السلسلة تنتهي عنده.
-  const splitRuns = useMemo(() => computeSplitRuns(plan.brolls), [plan.brolls]);
+  useEffect(() => {
+    postBoth({ type: isPlaying ? "play" : "pause", time: ctRef.current });
+  }, [isPlaying, postBoth]);
 
-  // يُعاد التطبيق مع **كل نبضة وقت** (وليس فقط عند تغيّر قيمة النزول): في
-  // split-broll السلسلة تغطي الفيديو كله فالقيمة ثابتة = 1، وeffect معلّق على
-  // القيمة ينفّذ مرة واحدة ثم يضيع الـ transform عند إعادة تركيب عنصر الفيديو
-  // (videoKey يتغيّر بعد فتح المشروع) — وهذا ما جعل المتحدث لا ينزل في
-  // المعاينة بينما ينزل في الرندر. التطبيق لكل نبضة يضمن الالتصاق دائماً.
+  // نزول المتكلم مع السبلت يملكه VideoPlayer الآن (حلقة rAF تركّبه مع الـhandoff
+  // على نفس عنصر الفيديو) — فلا نكتب transform هنا حتى لا يتعارض كاتبان عليه
+  // (كان الـrAF يمسح النزول كل فريم فلا ينزل المتكلم في المعاينة).
   const wrapperRef = useRef(null);
-  useEffect(() => {
-    const root = wrapperRef.current;
-    if (!root) return;
-    const stage = root.closest(".player-container");
-    if (!stage) return;
-    const speakerVideo = stage.querySelector(":scope > div > video");
-    if (!speakerVideo) return;
-    // نفس منحنى tweens الرندر على #cut: نزول فوري لو السلسلة من بداية
-    // الفيديو، تدرّج FADE_SEC عند الحدود، بقاء نازلاً حتى النهاية لو تنتهي عندها.
-    let factor = 0;
-    for (const r of splitRuns) {
-      if (currentTime < r.startSec || currentTime > r.endSec) continue;
-      const startsVideo = r.startSec < 0.5;
-      const endsVideo = totalSec > 0 && r.endSec >= totalSec - 0.1;
-      const fadeIn = startsVideo ? 1 : Math.min(1, (currentTime - r.startSec) / FADE_SEC);
-      const fadeOut = endsVideo ? 1 : Math.min(1, (r.endSec - currentTime) / FADE_SEC);
-      factor = Math.max(0, Math.min(fadeIn, fadeOut));
-      break;
-    }
-    speakerVideo.style.transform = factor > 0
-      ? `translateY(${(25 * factor).toFixed(2)}%)`
-      : "";
-    speakerVideo.style.transition = "transform 0.18s ease-out";
-  }, [currentTime, splitRuns, totalSec]);
 
   if (!projectId || !hasClips) return <div ref={wrapperRef} style={{ display: "none" }} />;
 
@@ -125,6 +110,23 @@ export default function LiveBrollOverlay({ project, projectId, currentTime, isPl
           width: "100%", height: "100%",
           border: "none", background: "transparent",
           zIndex: 5, pointerEvents: "none",
+        }}
+        sandbox="allow-scripts allow-same-origin"
+      />
+      {/* طبقة الومضات: الدمج على الإطار نفسه ⇒ الأسود يختفي فوق ما تحته */}
+      <iframe
+        ref={transRef}
+        src={`/api/project/broll-layer?id=${projectId}&layer=trans&v=${layerVersion}`}
+        title="broll-transitions"
+        // allow=autoplay: الإطار يشغّل صوت الومضة، والمتصفح يمنع التشغيل
+        // بصوت داخل iframe بدون هذا التصريح.
+        allow="autoplay"
+        style={{
+          position: "absolute", inset: 0,
+          width: "100%", height: "100%",
+          border: "none", background: "transparent",
+          zIndex: 6, pointerEvents: "none",
+          mixBlendMode: TRANSITION_BLEND,
         }}
         sandbox="allow-scripts allow-same-origin"
       />

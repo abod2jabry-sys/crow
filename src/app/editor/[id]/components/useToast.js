@@ -1,44 +1,24 @@
 "use client";
-import { useState, useRef, useCallback } from "react";
+// useToast — واجهة توافق فقط. الإشعارات صارت نظاماً واحداً للموقع كلّه:
+//   المنطق  → src/lib/notify.js
+//   الرسم   → src/app/components/Notifications.jsx (مثبَّت في layout مرّة واحدة)
+//
+// أُبقيت بنفس شكلها القديم (success/error/info/warning/ToastContainer) حتى لا
+// تتغيّر ١١ ملفاً في المحرّر. ToastContainer صار بلا رسم — لو رسم لصارت عندنا
+// حاويتان بنفس الكلاس فتظهر الإشعارات مرّتين.
+import { useMemo } from "react";
+import { notify } from "@/lib/notify";
+
+const NOOP_CONTAINER = () => null;
 
 export default function useToast() {
-  const [toasts, setToasts] = useState([]);
-  const idRef = useRef(0);
-
-  const addToast = useCallback((message, type = 'info', duration = 3500) => {
-    const id = ++idRef.current;
-    setToasts(prev => [...prev, { id, message, type, exiting: false }]);
-    setTimeout(() => {
-      setToasts(prev => prev.map(t => t.id === id ? { ...t, exiting: true } : t));
-      setTimeout(() => setToasts(prev => prev.filter(t => t.id !== id)), 350);
-    }, duration);
-    return id;
-  }, []);
-
-  const removeToast = useCallback((id) => {
-    setToasts(prev => prev.map(t => t.id === id ? { ...t, exiting: true } : t));
-    setTimeout(() => setToasts(prev => prev.filter(t => t.id !== id)), 350);
-  }, []);
-
-  const success = useCallback((msg) => addToast(msg, 'success'), [addToast]);
-  const error = useCallback((msg) => addToast(msg, 'error', 5000), [addToast]);
-  const info = useCallback((msg) => addToast(msg, 'info'), [addToast]);
-  const warning = useCallback((msg) => addToast(msg, 'warning', 4000), [addToast]);
-
-  const ToastContainer = useCallback(() => (
-    <div className="toast-container">
-      {toasts.map(t => (
-        <div key={t.id} className={`toast toast-${t.type} ${t.exiting ? 'toast-exit' : ''}`} style={{ position: 'relative', overflow: 'hidden' }}>
-          <span className="toast-icon">
-            {t.type === 'success' ? '✅' : t.type === 'error' ? '❌' : t.type === 'warning' ? '⚠️' : 'ℹ️'}
-          </span>
-          <span className="toast-message">{t.message}</span>
-          <button className="toast-close" onClick={() => removeToast(t.id)}>✕</button>
-          {!t.exiting && <div className="toast-progress" />}
-        </div>
-      ))}
-    </div>
-  ), [toasts, removeToast]);
-
-  return { success, error, info, warning, ToastContainer };
+  return useMemo(() => ({
+    success: notify.success,
+    error: notify.error,
+    info: notify.info,
+    warning: notify.warning,
+    confirm: notify.confirm,
+    prompt: notify.prompt,
+    ToastContainer: NOOP_CONTAINER,
+  }), []);
 }

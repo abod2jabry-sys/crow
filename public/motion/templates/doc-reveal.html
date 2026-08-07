@@ -1,0 +1,46 @@
+<template id="doc-reveal-template">
+  <div data-composition-id="doc-reveal" data-width="1080" data-height="1920">
+    <!-- نقل لقالب motion-lab/doc-reveal: ملف يفتح + نصّان متمركزان موزونان على الورقة. -->
+    <style>
+      [data-composition-id="doc-reveal"] { position: absolute; inset: 0; width: 1080px; height: 1920px; overflow: hidden; background: transparent; }
+      @font-face { font-family: 'CairoDoc'; font-style: normal; font-weight: 800; font-display: block; src: url("assets/Cairo-800-arabic.woff2") format('woff2'); }
+      [data-composition-id="doc-reveal"] #doc-bg { position: absolute; inset: 0; width: 1080px; height: 1920px; object-fit: cover; }
+      [data-composition-id="doc-reveal"] .band { position: absolute; left: 0; right: 0; display: flex; align-items: center; justify-content: center; }
+      [data-composition-id="doc-reveal"] #band-title { top: 644px; height: 180px; }
+      [data-composition-id="doc-reveal"] #band-body  { top: 808px; height: 360px; }
+      [data-composition-id="doc-reveal"] .block { display: flex; flex-direction: column; align-items: center; direction: rtl; transform-origin: center center; font-family: 'CairoDoc', sans-serif; font-weight: 800; max-width: 780px; }
+      [data-composition-id="doc-reveal"] .line { display: flex; flex-direction: row; flex-wrap: wrap; direction: rtl; gap: 0.28em; justify-content: center; }
+      [data-composition-id="doc-reveal"] .w  { display: inline-block; overflow: hidden; padding: 0 0.03em; }
+      [data-composition-id="doc-reveal"] .wi { display: block; }
+      [data-composition-id="doc-reveal"] #b-title { font-size: 66px; line-height: 1.3; color: #f6ecd6; text-shadow: 0 2px 6px rgba(0,0,0,0.35); }
+      [data-composition-id="doc-reveal"] #b-body  { font-size: 58px; line-height: 1.42; color: #20160c; }
+    </style>
+
+    <video id="doc-bg" class="clip hf-bg-video" src="assets/doc-reveal-bg.mp4"
+           data-start="0" data-duration="4.97" data-track-index="0" data-volume="0" muted playsinline></video>
+
+    <div id="sign" class="clip" data-start="0" data-duration="4.97" data-track-index="1">
+      <div id="band-title" class="band"><div id="b-title" class="block">
+        <div class="line"><span class="w"><span class="wi">مشروع</span></span><span class="w"><span class="wi">جديد</span></span></div>
+        <!--/b-title-->
+      </div></div>
+      <div id="band-body" class="band"><div id="b-body" class="block">
+        <div class="line"><span class="w"><span class="wi">موقع</span></span><span class="w"><span class="wi">يمنتج</span></span><span class="w"><span class="wi">مقاطع</span></span><span class="w"><span class="wi">المحتوى</span></span><span class="w"><span class="wi">بالـ AI</span></span></div>
+        <!--/b-body-->
+      </div></div>
+    </div>
+
+    <script>
+      window.__timelines = window.__timelines || {};
+      (function () {
+        const tl = gsap.timeline({ paused: true });
+        const root = '[data-composition-id="doc-reveal"]';
+        gsap.set(root + ' .block', { rotation: 7, transformOrigin: '50% 50%' });
+        gsap.set(root + ' #b-title', { x: 125 });
+        const words = gsap.utils.toArray(root + ' .wi');
+        tl.fromTo(words, { yPercent: 125 }, { yPercent: 0, duration: 0.6, ease: 'power3.out', stagger: 0.1 }, 2.0);
+        window.__timelines["doc-reveal"] = tl;
+      })();
+    </script>
+  </div>
+</template>

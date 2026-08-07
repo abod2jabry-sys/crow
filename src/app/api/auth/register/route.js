@@ -8,6 +8,7 @@ import {
   sessionCookieOptions,
 } from "@/lib/auth";
 import { rateLimit, clientIp } from "@/lib/rate-limit";
+import { sendTemplate } from "@/lib/email";
 
 export const dynamic = "force-dynamic";
 
@@ -45,6 +46,14 @@ export async function POST(request) {
 
     const user = createUser({ email: cleanEmail, password, name });
     const token = createSession(user.id, request.headers.get("user-agent") || "");
+
+    // إيميل الترحيب — قالبه يحرّره الأدمن من /admin. الإرسال لا يفشّل التسجيل
+    // أبداً (sendTemplate ما ترمي، وفيها مهلة ٨ ثوانٍ) — أسوأ حالة: ما وصل إيميل.
+    await sendTemplate("welcome", {
+      to: user.email,
+      vars: { name: user.name, email: user.email },
+      origin: new URL(request.url).origin,
+    });
     const res = NextResponse.json({
       ok: true,
       user: { id: user.id, email: user.email, name: user.name, role: user.role },

@@ -1,3 +1,5 @@
+import { PROJECTS_ROOT } from "@/lib/storage";
+import { chargeOrDeny } from "@/lib/charge-server";
 import { readFile } from "fs/promises";
 import { join } from "path";
 
@@ -10,10 +12,14 @@ export async function POST(request) {
       return new Response(JSON.stringify({ error: "projectId و command مطلوبين" }), { status: 400, headers: { "Content-Type": "application/json" } });
     }
 
+    // مسار احتياطي للشات — يخصم مثل ai-agent (نفس التكلفة على المستخدم).
+    const denied = chargeOrDeny(request, "chat", String(projectId));
+    if (denied) return denied;
+
     const apiKey = process.env.OPENROUTER_API_KEY;
     if (!apiKey) return new Response(JSON.stringify({ error: "مفتاح API مفقود" }), { status: 500, headers: { "Content-Type": "application/json" } });
 
-    const projectDir = join(process.cwd(), "projects", projectId);
+    const projectDir = join(PROJECTS_ROOT, projectId);
 
     // Build context — give each clip a visible number so the AI refers to it by # in chat.
     let clipNum = 0;
@@ -396,7 +402,13 @@ ${fullTranscript ? "## النص الكامل للفيديو:\n" + fullTranscript
 
     if (!res.ok) {
       const errText = await res.text();
-      return new Response(JSON.stringify({ error: "OpenRouter error: " + errText }), { status: 500, headers: { "Content-Type": "application/json" } });
+      // التفاصيل للوق فقط — المستخدم كان يشوف JSON إنجليزياً ضخماً فيه حالة
+      // حسابنا لدى المزوّد وروابط شحن رصيده.
+      console.error("[ai-command] OpenRouter رفض الطلب:", res.status, errText.slice(0, 500));
+      return new Response(
+        JSON.stringify({ error: "مساعد الذكاء مشغول حالياً — جرّب بعد دقيقة." }),
+        { status: 503, headers: { "Content-Type": "application/json" } }
+      );
     }
 
     // Create a TransformStream to forward SSE chunks

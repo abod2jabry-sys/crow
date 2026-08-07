@@ -1,4 +1,5 @@
 // بيانات بودكاست للمقترحات (meta + clips). GET ?id=<podcastId>.
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { NextResponse } from "next/server";
 import { denyIfNotOwner } from "@/lib/ownership";
 import { readFile } from "fs/promises";
@@ -11,7 +12,7 @@ export async function GET(request) {
   if (!id) return NextResponse.json({ error: "id مطلوب" }, { status: 400 });
   const denied = await denyIfNotOwner(NextResponse, request, id, "podcast");
   if (denied) return denied;
-  const dir = join(process.cwd(), "projects", "podcasts", String(id));
+  const dir = join(PROJECTS_ROOT, "podcasts", String(id));
   try {
     const meta = JSON.parse(await readFile(join(dir, "meta.json"), "utf-8"));
     let clips = [];

@@ -1,10 +1,45 @@
 // حارس الموقع — كل الصفحات والـ API خلف تسجيل الدخول ما عدا العام.
 // يشتغل بـ Node runtime (Next 16) عشان يقرأ الجلسات من SQLite مباشرة.
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { NextResponse } from "next/server";
 import { readFileSync } from "fs";
 import { join } from "path";
 import { getUserBySessionToken, SESSION_COOKIE } from "@/lib/auth";
 import { getInternalKey, renderToken, INTERNAL_HEADER } from "@/lib/internal-key";
+import { rateLimit } from "@/lib/rate-limit";
+
+// مسارات تستدعي مزوّداً مدفوعاً (Claude/Pexels/…) لكنها **مشمولة** بسعر الفيديو
+// فلا تُخصم بالكردت. بلا سقف تصير بوابة استهلاك مفتوحة: حلقة curl واحدة على
+// أي منها تحرق رصيد الـAPI لصاحب الموقع. السقف سخيّ جداً بالنسبة للاستخدام
+// الطبيعي (المحرّر يطلق عشرات الطلبات عند فتح مشروع) لكنه يوقف الحلقات.
+const AI_PATHS = new Set([
+  "/api/project/search-images",
+  "/api/project/unified-search",
+  "/api/project/smart-image",
+  "/api/project/search-stock",
+  "/api/project/translate-keywords",
+  "/api/project/pick-verified-broll",
+  "/api/project/pick-from-shelf",
+  "/api/project/generate-emoji",
+  "/api/project/generate-lottie-icons",
+  "/api/project/generate-motion-html",
+  "/api/project/build-motion-template",
+  "/api/project/edit-motion-text",
+  "/api/project/generate-topmotion",
+  "/api/project/generate-hook-track",
+  "/api/project/generate-hook-cutout",
+  "/api/project/hook-emphasis",
+  "/api/project/detect-split-face",
+  "/api/project/analyze-place-user-brolls",
+  "/api/project/suggest-shelf",
+  "/api/project/ai-review",
+  "/api/project/auto-sfx",
+  "/api/project/key-point",
+  "/api/voice-transcribe",
+  "/api/podcast/detect-faces",
+  "/api/podcast/reframe",
+]);
+const AI_MAX_PER_HOUR = 400;
 
 // صفحات عامة بلا جلسة.
 const PUBLIC_PAGES = new Set([
@@ -20,9 +55,9 @@ const PUBLIC_PAGES = new Set([
 function readOwner(id) {
   if (!id || typeof id !== "string" || id.includes("..") || id.includes("/")) return undefined;
   for (const base of [
-    join(process.cwd(), "projects", id),
-    join(process.cwd(), "projects", "podcasts", id),
-    join(process.cwd(), "projects", "lipsync", id),
+    join(PROJECTS_ROOT, id),
+    join(PROJECTS_ROOT, "podcasts", id),
+    join(PROJECTS_ROOT, "lipsync", id),
   ]) {
     try {
       const meta = JSON.parse(readFileSync(join(base, "meta.json"), "utf-8"));
@@ -42,12 +77,21 @@ async function ownershipGate(request, user) {
     if (v) ids.add(v);
   }
   const ct = request.headers.get("content-type") || "";
-  const len = Number(request.headers.get("content-length") || 0);
-  if (request.method !== "GET" && ct.includes("application/json") && len > 0 && len < 1_000_000) {
+  // بلا content-length (‎Transfer-Encoding: chunked‎) كان الجسم يُتخطّى كلياً،
+  // فيمرّ أي طلب JSON بلا فحص ملكية لمجرد حذف الترويسة. الآن: نقرأ الجسم ما دام
+  // الحجم غير معلن أو ضمن الحدّ — والسقف الفعلي يفرضه middlewareClientMaxBodySize.
+  const lenHeader = request.headers.get("content-length");
+  const len = lenHeader == null ? null : Number(lenHeader);
+  const smallEnough = len == null || (len > 0 && len < 1_000_000);
+  if (request.method !== "GET" && ct.includes("application/json") && smallEnough) {
     try {
       const body = await request.clone().json();
+      // extraProjectIds: مصفوفة معرّفات (دمج فيديوهات) — تُفحص عنصراً عنصراً.
       for (const k of ["id", "projectId", "podcastId", "lipsyncId"]) {
         if (typeof body?.[k] === "string") ids.add(body[k]);
+      }
+      if (Array.isArray(body?.extraProjectIds)) {
+        for (const v of body.extraProjectIds) if (typeof v === "string") ids.add(v);
       }
     } catch {}
   }
@@ -92,6 +136,12 @@ export async function middleware(request) {
     if (pathname.startsWith("/api/") && user.role !== "admin") {
       const denied = await ownershipGate(request, user);
       if (denied) return denied;
+      if (AI_PATHS.has(pathname) && !rateLimit(`ai:${user.id}`, { max: AI_MAX_PER_HOUR, windowMs: 3600_000 })) {
+        return NextResponse.json(
+          { error: "وصلت الحد الأقصى للطلبات هالساعة — جرّب بعد شوي." },
+          { status: 429 }
+        );
+      }
     }
     return NextResponse.next();
   }

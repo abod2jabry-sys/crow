@@ -1,4 +1,7 @@
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { NextResponse } from "next/server";
+import { serverError } from "@/lib/api-error";
+import { chargeOrDeny } from "@/lib/charge-server";
 import { readFile } from "fs/promises";
 import { join } from "path";
 import { suggestHeadline } from "../../process/ai-helpers";
@@ -11,7 +14,7 @@ export async function POST(request) {
     const { projectId, headline, enableHook, disableHook } = await request.json();
     if (!projectId) return NextResponse.json({ error: "projectId مطلوب" }, { status: 400 });
 
-    const projectDir = join(process.cwd(), "projects", projectId);
+    const projectDir = join(PROJECTS_ROOT, projectId);
 
     // إصلاح السباق: meta.json يكتبه أيضاً update-timeline وusedPexelsIds —
     // كل تعديلات هذا الـ route تحت قفل المشروع وبكتابة ذرّية.
@@ -26,6 +29,10 @@ export async function POST(request) {
       if (enableHook) {
         try { hl = JSON.parse(await readFile(join(projectDir, "headlines.json"), "utf-8")); } catch {}
         if (!hl[0]) {
+          // خصم كردت الهدلاين هنا فقط — حيث يُستدعى الـAI فعلاً. إعادة تفعيل
+          // الهوك على هدلاين مولّد سابقاً مجانية (ما فيها تكلفة علينا).
+          const denied = chargeOrDeny(request, "headline", String(projectId));
+          if (denied) return denied;
           const segData = JSON.parse(await readFile(join(projectDir, "final_segments.json"), "utf-8"));
           hl = await suggestHeadline(projectId, segData.segments || []);
         }
@@ -53,6 +60,6 @@ export async function POST(request) {
     return NextResponse.json({ success: true, headline: headlines[0] });
     }); // نهاية withProjectLock
   } catch (err) {
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return serverError("project/update-headline", err);
   }
 }

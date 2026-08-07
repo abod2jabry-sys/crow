@@ -1,8 +1,59 @@
 "use client";
 import { memo, useState, useEffect, useRef, useLayoutEffect } from "react";
-import { formatTime } from "./helpers";
+import { useEditorLang } from "@/lib/editor-i18n";
+import { formatTime, readDragDuration } from "./helpers";
 import { computeOverlayPlan, keyOf as overlayKeyOf } from "../../../../lib/overlay-timing";
 import { TRANSITIONS } from "../../../../lib/broll-transitions";
+
+// حقول النص المنفصلة للقوالب متعددة النصوص (عنوان+نص، خطوات مرقّمة، اقتباس+مصدر)
+// — نفس منطق مكتبة الموشن، حتى يعدّل المستخدم كل نص لوحده من كليك-يمين أيضاً.
+function motionTextFields(template, p) {
+  p = p || {};
+  const join = (a) => (Array.isArray(a) ? a.join(" ") : "");
+  if (template === "doc-reveal")
+    return [{ key: "title", label: "العنوان", value: p.title || "" }, { key: "body", label: "نص الورقة", value: join(p.words) }];
+  if (template === "arrow-trail")
+    return [0, 1, 2].map((i) => ({ key: "pt" + i, label: `الخطوة ${i + 1}`, value: (Array.isArray(p.words) ? p.words : [])[i] || "" }));
+  if (template === "quote-paper")
+    return [{ key: "quote", label: "الاقتباس", value: join(p.words) }, { key: "source", label: "المصدر", value: p.source || "" }];
+  if (template === "spotlight-num")
+    return [{ key: "number", label: "الرقم", value: p.number || "1" }, { key: "text", label: "الجملة", value: join(p.words) }];
+  return null; // قالب نص واحد
+}
+function motionFieldsToProps(template, current, vals) {
+  const c = { ...(current || {}) };
+  const splitW = (s) => String(s || "").trim().split(/\s+/).filter(Boolean);
+  if (template === "doc-reveal") { c.title = String(vals.title ?? "").trim(); c.words = splitW(vals.body); }
+  else if (template === "arrow-trail") { c.words = [vals.pt0, vals.pt1, vals.pt2].map((x) => String(x ?? "").trim()); }
+  else if (template === "quote-paper") { c.words = splitW(vals.quote); c.source = String(vals.source ?? "").trim(); }
+  else if (template === "spotlight-num") { c.number = String(vals.number ?? "").trim() || "1"; c.words = splitW(vals.text); }
+  return c;
+}
+
+// موضع قائمة كليك-اليمين + حدّ ارتفاعها.
+// كان `top: min(y, innerHeight - 150)` يفترض ارتفاعاً ثابتاً ١٥٠px — والقائمة
+// تطول/تقصر حسب نوع العنصر (ومع الأسطر الثنائية اللغة صارت أطول)، فكانت
+// خياراتها السفلية تخرج تحت حافة الشاشة بلا وصول.
+// الآن: نقيس المتاح فعلياً، ونقلب القائمة فوق المؤشّر إن كان الأسفل ضيّقاً،
+// ونعطيها maxHeight + تمريراً فلا يختفي خيار مهما طالت.
+const CTX_MARGIN = 12;
+function ctxMenuPos(cm) {
+  if (typeof window === "undefined") return { top: cm.y, left: cm.x };
+  const vh = window.innerHeight, vw = window.innerWidth;
+  const below = vh - cm.y - CTX_MARGIN;
+  const above = cm.y - CTX_MARGIN;
+  // نفتح لأعلى فقط إذا كان الأعلى أوسع فعلاً ولا يكفي الأسفل لقائمة معقولة.
+  const flipUp = below < 200 && above > below;
+  const maxHeight = Math.max(140, flipUp ? above : below);
+  return {
+    top: flipUp ? undefined : Math.max(CTX_MARGIN, Math.min(cm.y, vh - CTX_MARGIN)),
+    bottom: flipUp ? Math.max(CTX_MARGIN, vh - cm.y) : undefined,
+    left: Math.max(CTX_MARGIN, Math.min(cm.x, vw - 170)),
+    maxHeight,
+    overflowY: "auto",
+    overscrollBehavior: "contain",
+  };
+}
 
 function Timeline({
   projectId, project, setProject,
@@ -25,16 +76,40 @@ function Timeline({
   compareMode, setCompareMode,
   pushMotionUndo,
 }) {
+  // ترجمة عناصر قائمة كليك-اليمين — العربي يظهر تحت الإنجليزي.
+  const { t: tI18n } = useEditorLang();
   const [contextMenu, setContextMenu] = useState(null);
+  // لوحة تعديل الموشن: { idx, text, template, isIconCallout, hasImageSlot, icon,
+  // color, imageUrl, curImage } — تظهر عند "عدّل النصوص" من قائمة الموشن.
+  const [editMotion, setEditMotion] = useState(null);
+  const [savingMotionText, setSavingMotionText] = useState(false);
+  // بحث صور (Pexels/Wikipedia) داخل لوحة تعديل الموشن.
+  const [imgSearch, setImgSearch] = useState({ q: "", results: [], loading: false });
   const [hoverTime, setHoverTime] = useState(null); // Used for snapping calculations if needed
   // Multi-select: array of {type, idx}. Cmd/Ctrl+click toggles, click selects single.
   const [selectedClips, setSelectedClips] = useState([]);
+  // سحب مع عتبة: نبدأ السحب (setDragging) فوراً عند الضغط، لكن **لا نطبّق** تحريك/
+  // تقليص الكليب إلا بعد تجاوز المؤشر 5px من نقطة الضغط. نخزّن نقطة الضغط (downX)
+  // داخل كائن dragging نفسه لأن الضغط يقع في مكوّن OverlaysLayer المنفصل (مرّرناه
+  // عبر setDragging). النقرة القصيرة تبقى تحديداً فقط بلا تحريك — شكوى المستخدم.
+  const DRAG_THRESHOLD_PX = 5;
 
   // ─── م٥: زوم يثبت عند المؤشر (مو يرجع للبداية) ───────────────────────────
   // playPct مستقل عن الزوم (محسوب من الوقت)، فموضع المؤشر داخل المسار ثابت
   // نسبياً. نلتقط إزاحة المؤشر عن حافة العرض قبل الزوم، ونعيد ضبط scrollLeft
   // بعد إعادة الرسم حتى يبقى المؤشر تحت نفس نقطة الشاشة.
   const zoomAnchorRef = useRef(null);
+  // عرض المسار بالبكسل — تُستخدم لاختيار تدرّج مسطرة الوقت (انظر NICE_STEPS).
+  const rulerRef = useRef(null);
+  const [rulerPx, setRulerPx] = useState(0);
+  useEffect(() => {
+    const measure = () => setRulerPx(rulerRef.current?.getBoundingClientRect().width || 0);
+    measure();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    if (ro && rulerRef.current) ro.observe(rulerRef.current);
+    window.addEventListener("resize", measure);
+    return () => { ro?.disconnect(); window.removeEventListener("resize", measure); };
+  }, []);
   const getPlayheadPct = () => {
     if (mergedView && project?.segmentData?.segments?.length) {
       const segsM = project.segmentData.segments;
@@ -108,8 +183,10 @@ function Timeline({
       if (e.key === "Delete" || e.key === "Backspace") {
         if (selectedClips.length > 0) {
           e.preventDefault();
+          // احذف من الأعلى للأسفل وبالتسلسل (await) — الحذف بالفهرس، فلو انطلقت
+          // الطلبات متزامنة قد يُحذف العنصر الغلط بعد إزاحة الفهارس.
           const sorted = [...selectedClips].sort((a, b) => b.idx - a.idx);
-          for (const c of sorted) handleDeleteBroll(c.idx);
+          (async () => { for (const c of sorted) await handleDeleteBroll(c.idx); })();
           setSelectedClips([]);
           return;
         }
@@ -167,12 +244,9 @@ function Timeline({
     return () => window.removeEventListener("keydown", handleKey);
   }, [selectedClips, handleDeleteBroll, videoRef, seekTo, currentTime, videoDuration, setZoomLevel, selectedItemIdx, timelineItems, updateSegment, setSelectedItemIdx]);
 
-  // Click outside to deselect. EXCEPTION: clicks inside the floating
-  // transform panel (`[data-transform-panel]`) — when the user grabs a
-  // size/position slider the click event bubbles and would otherwise
-  // close the panel mid-drag, forcing them to re-click the clip after
-  // every nudge. User report: "وقت اجي بدي غير حجم لقطة معينة مجرد ما
-  // اضغط على تحريك تختفي القائمة".
+  // Click outside to deselect. EXCEPTION: مقابض الحجم/الموضع على المعاينة
+  // (`[data-clip-transform]`) — السحب عليها يبعث click يصل هنا، فبلا الاستثناء
+  // يُلغى التحديد وتختفي المقابض مع كل تعديل. (لوحة السلايدرات القديمة أُزيلت.)
   useEffect(() => {
     const handleClickOutside = (e) => {
       // طلب المستخدم: التحديد يبقى لين يضغط على شي «غير الخط الزمني». فأي ضغط
@@ -183,10 +257,14 @@ function Timeline({
         && !e.target.closest(".motion-tl-clip")
         && !e.target.closest(".split-tl-clip")
         && !e.target.closest(".overlay-tl-clip")
-        && !e.target.closest("[data-transform-panel]")
+        // مقابض الحجم/الموضع على المعاينة: هي **خارج** التايم لاين، فبلا هذا
+        // الاستثناء كل سحبة تُلغي التحديد وتختفي المقابض — فيضطر المستخدم
+        // يعيد الضغط على الكليب مع كل تعديل. (نفس علّة لوحة التحويل أعلاه.)
+        && !e.target.closest("[data-clip-transform]")
         && !(timelineRef.current && timelineRef.current.contains(e.target))
       ) {
         setSelectedClips([]);
+        window.dispatchEvent(new CustomEvent("editor:clear-selection"));
       }
     };
     window.addEventListener("click", handleClickOutside);
@@ -198,13 +276,63 @@ function Timeline({
     if (!el) return;
     const handleWheel = (e) => {
       if (e.altKey) {
-        e.preventDefault(); // Stop page scrolling
-        changeZoomRef.current?.by(e.deltaY < 0 ? 1/3 : -1/3);
+        // Alt = وضع الزوم. طلب المستخدم: الزوم بحركة **يمين/يسار** على التراك باد
+        // بدل فوق/تحت. نقرأ المحور الأفقي فقط؛ الحركة العمودية مع Alt تُتجاهل
+        // (نمنع السلوك الافتراضي حتى لا تسكرول الصفحة). البدائل للماوس العادي:
+        // مفتاحا + / − وشريط الزوم.
+        e.preventDefault();
+        if (Math.abs(e.deltaX) >= 1) {
+          changeZoomRef.current?.by(e.deltaX < 0 ? 1/3 : -1/3);
+        }
+        return;
+      }
+      if (e.ctrlKey || e.metaKey) return; // pinch/ctrl zoom (native) — يبقى كما هو
+      // طلب المستخدم: سكرول عادي (فوق/تحت بالتراك باد) يحرّك التايم لاين
+      // أفقياً (يمين/يسار) بدل ما يسكرول عمودياً افتراضياً.
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        e.preventDefault();
+        el.scrollLeft += e.deltaY;
       }
     };
     el.addEventListener('wheel', handleWheel, { passive: false });
     return () => el.removeEventListener('wheel', handleWheel);
   }, [timelineRef]);
+
+  // سحب الكليبات على مستوى window — الجذر: معالجات mousemove/mouseup كانت على
+  // عنصر التايم لاين فقط. مع الماوس الحقيقي يخرج المؤشر عمودياً من المسار القصير
+  // بسهولة، فتذهب أحداث الحركة لعناصر أخرى ولا تصل المعالج (الكليب «يتجمّد»)،
+  // و onMouseLeave يلغي السحب أصلاً. الحل: طوال وجود سحب فعّال نلتقط الحركة/الإفلات
+  // من window ونعيد توجيهها إلى div التايم لاين (فقط حين يكون المؤشر خارجه، تفادياً
+  // للتنفيذ المزدوج) بإحداثيات المؤشر الحقيقية — فيستمر السحب لأي مكان بحرّية.
+  useEffect(() => {
+    if (!dragging) return;
+    const el = timelineRef.current;
+    if (!el) return;
+    const forward = (e) => {
+      if (e.target instanceof Node && el.contains(e.target)) return; // داخل المسار: معالج React يشتغل مباشرة
+      // pointercancel (النظام خطف الإصبع) يُمرَّر كـpointerup حتى ينتهي السحب
+      // بدل ما يبقى الكليب ملتصقاً بالإصبع.
+      const type = e.type === 'pointercancel' ? 'pointerup' : e.type;
+      el.dispatchEvent(new PointerEvent(type, {
+        bubbles: true, cancelable: true,
+        pointerId: e.pointerId, pointerType: e.pointerType, isPrimary: e.isPrimary,
+        clientX: e.clientX, clientY: e.clientY,
+        button: e.button, buttons: e.buttons,
+        altKey: e.altKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey, shiftKey: e.shiftKey,
+      }));
+    };
+    window.addEventListener('pointermove', forward, true);
+    window.addEventListener('pointerup', forward, true);
+    window.addEventListener('pointercancel', forward, true);
+    const prevUserSelect = document.body.style.userSelect;
+    document.body.style.userSelect = 'none'; // منع تحديد النص أثناء السحب
+    return () => {
+      window.removeEventListener('pointermove', forward, true);
+      window.removeEventListener('pointerup', forward, true);
+      window.removeEventListener('pointercancel', forward, true);
+      document.body.style.userSelect = prevUserSelect;
+    };
+  }, [dragging]);
 
   // Handle snapping magic logic
   // Snaps to: playhead, clip edges, motion edges, AND a 0.5s grid.
@@ -242,6 +370,189 @@ function Timeline({
 
   return (
     <div className="timeline-container" style={{ position: "relative", display: "flex", flexDirection: "column", flex: "1 1 0", minHeight: 0 }}>
+      {/* لوحة تعديل نصوص الموشن (قالب) — تحرير جراحي بلا AI، يشتغل حتى بلا رصيد */}
+      {editMotion && (
+        <>
+          <div onClick={() => !savingMotionText && setEditMotion(null)} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.55)", zIndex: 10001 }} />
+          <div style={{ position: "fixed", top: "50%", left: "50%", transform: "translate(-50%,-50%)", width: "min(460px,92vw)", maxHeight: "86vh", overflowY: "auto", background: "rgba(28,28,32,0.97)", backdropFilter: "blur(20px)", border: "1px solid rgba(255,255,255,0.12)", borderRadius: "14px", padding: "20px", zIndex: 10002, direction: "rtl", color: "var(--text-primary)", boxShadow: "0 12px 48px rgba(0,0,0,0.6)" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
+              <h3 style={{ margin: 0, fontSize: "15px" }}>✏️ تعديل الموشن</h3>
+              <button onClick={() => !savingMotionText && setEditMotion(null)} style={{ background: "transparent", border: "none", color: "var(--text-tertiary)", cursor: "pointer", fontSize: "18px" }}>✕</button>
+            </div>
+
+            {/* ── النص ── قوالب متعددة النصوص: خانة لكل نص منفصل حتى يبقى موزوناً */}
+            {editMotion.fields ? (
+              editMotion.fields.map((f) => (
+                <div key={f.key} style={{ marginBottom: "10px" }}>
+                  <div style={{ fontSize: "11px", color: "var(--text-secondary)", marginBottom: "5px", fontWeight: 600 }}>{f.label}</div>
+                  <textarea
+                    value={editMotion.fieldVals?.[f.key] ?? ""}
+                    onChange={(e) => setEditMotion({ ...editMotion, fieldVals: { ...editMotion.fieldVals, [f.key]: e.target.value } })}
+                    rows={1}
+                    style={{ width: "100%", padding: "10px", borderRadius: "8px", background: "rgba(0,0,0,0.3)", border: "1px solid rgba(255,255,255,0.12)", color: "var(--text-primary)", fontSize: "14px", fontFamily: "inherit", direction: "rtl", resize: "vertical", boxSizing: "border-box" }}
+                  />
+                </div>
+              ))
+            ) : (
+              <>
+                <div style={{ fontSize: "11px", color: "var(--text-secondary)", marginBottom: "6px", fontWeight: 600 }}>النص المكتوب داخل الموشن</div>
+                <textarea
+                  value={editMotion.text}
+                  onChange={(e) => setEditMotion({ ...editMotion, text: e.target.value })}
+                  rows={2}
+                  autoFocus
+                  style={{ width: "100%", padding: "10px", borderRadius: "8px", background: "rgba(0,0,0,0.3)", border: "1px solid rgba(255,255,255,0.12)", color: "var(--text-primary)", fontSize: "14px", fontFamily: "inherit", direction: "rtl", resize: "vertical", boxSizing: "border-box" }}
+                />
+              </>
+            )}
+
+            {/* ── الأيقونة (icon-callout فقط) ── */}
+            {editMotion.isIconCallout && (
+              <div style={{ marginTop: "16px", borderTop: "1px solid rgba(255,255,255,0.07)", paddingTop: "12px" }}>
+                <div style={{ fontSize: "11px", color: "var(--text-secondary)", marginBottom: "8px", fontWeight: 600 }}>الأيقونة</div>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(8,1fr)", gap: "6px" }}>
+                  {[
+                    { name: "line-md:speedometer-loop", label: "سرعة" },
+                    { name: "line-md:lightbulb-twotone", label: "فكرة" },
+                    { name: "line-md:check-all", label: "نجاح" },
+                    { name: "line-md:alert-twotone", label: "تحذير" },
+                    { name: "line-md:loading-loop", label: "وقت" },
+                    { name: "line-md:downloading-loop", label: "تحميل" },
+                    { name: "line-md:uploading-loop", label: "رفع" },
+                    { name: "line-md:compass-loop", label: "هدف" },
+                  ].map((ic) => {
+                    const active = editMotion.icon === ic.name && !editMotion.imageUrl;
+                    return (
+                      <button key={ic.name} title={ic.label} onClick={() => setEditMotion({ ...editMotion, icon: ic.name, imageUrl: null })}
+                        style={{ aspectRatio: "1", borderRadius: "8px", background: active ? "rgba(201,160,78,0.22)" : "rgba(255,255,255,0.05)", border: active ? "1px solid var(--accent)" : "1px solid rgba(255,255,255,0.08)", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", padding: "6px" }}>
+                        <img src={`https://api.iconify.design/${ic.name}.svg?color=%23${(editMotion.color || "#FFD23F").replace(/^#/, "")}&width=40`} alt={ic.label} style={{ width: "100%", height: "100%", objectFit: "contain" }} />
+                      </button>
+                    );
+                  })}
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: "8px", marginTop: "10px" }}>
+                  <span style={{ fontSize: "11px", color: "var(--text-tertiary)" }}>اللون:</span>
+                  <input type="color" value={editMotion.color || "#FFD23F"} onChange={(e) => setEditMotion({ ...editMotion, color: e.target.value })}
+                    style={{ width: "34px", height: "26px", padding: 0, border: "1px solid rgba(255,255,255,0.12)", borderRadius: "6px", background: "transparent", cursor: "pointer" }} />
+                  {editMotion.color && (
+                    <button onClick={() => setEditMotion({ ...editMotion, color: "" })} style={{ fontSize: "10px", color: "var(--text-tertiary)", background: "rgba(255,255,255,0.06)", border: "none", borderRadius: "6px", padding: "4px 8px", cursor: "pointer" }}>افتراضي</button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* ── الصورة (قوالب الصور + صورة أيقونة مخصّصة لـ icon-callout) ── */}
+            {(editMotion.hasImageSlot || editMotion.isIconCallout) && (
+              <div style={{ marginTop: "16px", borderTop: "1px solid rgba(255,255,255,0.07)", paddingTop: "12px" }}>
+                <div style={{ fontSize: "11px", color: "var(--text-secondary)", marginBottom: "8px", fontWeight: 600 }}>
+                  {editMotion.isIconCallout ? "أو استبدل بصورة مخصّصة" : "الصورة"}
+                </div>
+                {(editMotion.imageUrl || editMotion.curImage) && (
+                  <div style={{ marginBottom: "8px", display: "flex", alignItems: "center", gap: "8px" }}>
+                    <img src={editMotion.imageUrl || editMotion.curImage} alt="" style={{ width: "52px", height: "52px", objectFit: "cover", borderRadius: "8px", border: editMotion.imageUrl ? "2px solid var(--accent)" : "1px solid rgba(255,255,255,0.12)" }} />
+                    <span style={{ fontSize: "10px", color: "var(--text-tertiary)" }}>{editMotion.imageUrl ? "صورة جديدة مختارة" : "الصورة الحالية"}</span>
+                    {editMotion.imageUrl && (
+                      <button onClick={() => setEditMotion({ ...editMotion, imageUrl: null })} style={{ fontSize: "10px", color: "var(--text-tertiary)", background: "rgba(255,255,255,0.06)", border: "none", borderRadius: "6px", padding: "4px 8px", cursor: "pointer" }}>تراجع</button>
+                    )}
+                  </div>
+                )}
+                <div style={{ display: "flex", gap: "6px" }}>
+                  <input
+                    value={imgSearch.q}
+                    onChange={(e) => setImgSearch({ ...imgSearch, q: e.target.value })}
+                    onKeyDown={async (e) => {
+                      if (e.key !== "Enter" || !imgSearch.q.trim()) return;
+                      setImgSearch((s) => ({ ...s, loading: true }));
+                      try {
+                        const d = await fetch(`/api/project/search-images?q=${encodeURIComponent(imgSearch.q.trim())}&limit=12`).then((x) => x.json());
+                        setImgSearch((s) => ({ ...s, loading: false, results: d.results || [] }));
+                      } catch { setImgSearch((s) => ({ ...s, loading: false, results: [] })); }
+                    }}
+                    placeholder="ابحث عن صورة (Pexels / ويكيبيديا)…"
+                    style={{ flex: 1, padding: "8px 10px", borderRadius: "8px", background: "rgba(0,0,0,0.3)", border: "1px solid rgba(255,255,255,0.12)", color: "var(--text-primary)", fontSize: "12px", direction: "rtl", boxSizing: "border-box" }}
+                  />
+                  <button
+                    disabled={imgSearch.loading || !imgSearch.q.trim()}
+                    onClick={async () => {
+                      setImgSearch((s) => ({ ...s, loading: true }));
+                      try {
+                        const d = await fetch(`/api/project/search-images?q=${encodeURIComponent(imgSearch.q.trim())}&limit=12`).then((x) => x.json());
+                        setImgSearch((s) => ({ ...s, loading: false, results: d.results || [] }));
+                      } catch { setImgSearch((s) => ({ ...s, loading: false, results: [] })); }
+                    }}
+                    style={{ padding: "8px 12px", borderRadius: "8px", background: "rgba(255,255,255,0.1)", border: "none", color: "var(--text-primary)", fontSize: "12px", cursor: "pointer", whiteSpace: "nowrap" }}
+                  >{imgSearch.loading ? "…" : "بحث"}</button>
+                </div>
+                {imgSearch.results.length > 0 && (
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: "6px", marginTop: "8px" }}>
+                    {imgSearch.results.map((im, i) => {
+                      const picked = editMotion.imageUrl === im.url;
+                      return (
+                        <button key={im.url + i} title={im.title || ""} onClick={() => setEditMotion({ ...editMotion, imageUrl: im.url })}
+                          style={{ aspectRatio: "1", borderRadius: "8px", overflow: "hidden", border: picked ? "2px solid var(--accent)" : "1px solid rgba(255,255,255,0.1)", cursor: "pointer", padding: 0, background: "rgba(0,0,0,0.3)" }}>
+                          <img src={im.thumbnail || im.url} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div style={{ fontSize: "10px", color: "var(--text-tertiary)", marginTop: "12px" }}>تحرير جراحي فوري — بلا إعادة تصميم وبلا رصيد AI.</div>
+            <div style={{ display: "flex", gap: "8px", marginTop: "10px" }}>
+              <button
+                disabled={savingMotionText || (editMotion.fields
+                  ? !editMotion.fields.some((f) => String(editMotion.fieldVals?.[f.key] ?? "").trim())
+                  : (!editMotion.text.trim() && !editMotion.imageUrl && !editMotion.icon))}
+                onClick={async () => {
+                  setSavingMotionText(true);
+                  try {
+                    const payload = { projectId, motionIndex: editMotion.idx };
+                    // قوالب متعددة النصوص: نرسل props (كل حقل بمكانه) بدل نص مدموج.
+                    if (editMotion.fields) {
+                      payload.props = motionFieldsToProps(editMotion.template, project?.motionCodes?.[editMotion.idx]?.templateProps, editMotion.fieldVals || {});
+                    }
+                    if (!editMotion.fields && editMotion.text.trim()) payload.newText = editMotion.text.trim();
+                    if (editMotion.isIconCallout) {
+                      if (editMotion.icon) payload.icon = editMotion.icon;
+                      payload.iconColor = editMotion.color || "default";
+                    }
+                    if (editMotion.imageUrl) payload.imageUrl = editMotion.imageUrl;
+
+                    let r = await fetch("/api/project/edit-motion-text", {
+                      method: "POST", headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify(payload),
+                    });
+                    let d = await r.json();
+                    // موشن AI حر (بلا قالب) لا يقبله edit-motion-text → مسار الـ AI (نص/صورة فقط)
+                    if (d.error && !editMotion.isTemplate) {
+                      r = await fetch("/api/project/edit-motion", {
+                        method: "POST", headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ projectId, motionIndex: editMotion.idx, newText: editMotion.text.trim(), imageUrl: editMotion.imageUrl || undefined }),
+                      });
+                      d = await r.json();
+                    }
+                    if (d.error) { toast.error(d.error); }
+                    else {
+                      const proj = await fetch(`/api/project?id=${projectId}`).then((x) => x.json());
+                      setProject(proj);
+                      window.dispatchEvent(new CustomEvent("hf:project-changed"));
+                      toast.success("✅ تعدّل الموشن");
+                      setEditMotion(null);
+                    }
+                  } catch (e) { toast.error("فشل التعديل: " + e.message); }
+                  setSavingMotionText(false);
+                }}
+                style={{ padding: "8px 18px", borderRadius: "8px", background: "var(--accent)", border: "none", color: "#1a1a1a", fontSize: "13px", fontWeight: 700, cursor: savingMotionText ? "default" : "pointer", opacity: (savingMotionText || (editMotion.fields ? !editMotion.fields.some((f) => String(editMotion.fieldVals?.[f.key] ?? "").trim()) : (!editMotion.text.trim() && !editMotion.imageUrl && !editMotion.icon))) ? 0.6 : 1 }}
+              >
+                {savingMotionText ? "جاري…" : "حفظ"}
+              </button>
+              <button onClick={() => !savingMotionText && setEditMotion(null)} style={{ padding: "8px 16px", borderRadius: "8px", background: "rgba(255,255,255,0.08)", border: "none", color: "var(--text-primary)", fontSize: "13px", cursor: "pointer" }}>إلغاء</button>
+            </div>
+          </div>
+        </>
+      )}
       {/* Context Menu or Shortcuts Modal Overlay */}
       {contextMenu && (
         <>
@@ -270,7 +581,7 @@ function Timeline({
             </div>
           ) : (
             /* Context Menu */
-            <div style={{ position: "fixed", top: Math.min(contextMenu.y, window.innerHeight - 150), left: Math.min(contextMenu.x, window.innerWidth - 150), background: "rgba(35, 35, 38, 0.95)", backdropFilter: "blur(10px)", border: "1px solid rgba(255,255,255,0.1)", borderRadius: "8px", padding: "4px", zIndex: 10000, minWidth: "140px", boxShadow: "0 4px 12px rgba(0,0,0,0.5)", direction: "rtl", display: "flex", flexDirection: "column", gap: "2px" }}>
+            <div style={{ position: "fixed", ...ctxMenuPos(contextMenu), background: "rgba(35, 35, 38, 0.95)", backdropFilter: "blur(10px)", border: "1px solid rgba(255,255,255,0.1)", borderRadius: "8px", padding: "4px", zIndex: 10000, minWidth: "140px", boxShadow: "0 4px 12px rgba(0,0,0,0.5)", direction: "rtl", display: "flex", flexDirection: "column", gap: "2px" }}>
               <span style={{ fontSize: "9px", color: "var(--text-tertiary)", padding: "4px 8px", borderBottom: "1px solid rgba(255,255,255,0.05)", marginBottom: "2px" }}>إجراء سريع</span>
               {contextMenu.type === 'video' && (
                 <>
@@ -291,13 +602,13 @@ function Timeline({
                     }
                     setContextMenu(null);
                   }} style={{ textAlign: "right", padding: "6px 8px", background: "transparent", border: "none", color: "#3498db", fontSize: "11px", borderRadius: "4px", cursor: "pointer", transition: "all 0.1s" }} onMouseEnter={e => e.currentTarget.style.background="rgba(52,152,219,0.12)"} onMouseLeave={e => e.currentTarget.style.background="transparent"}>
-                    💬 ناقش في AI
+                    <span className="ctx-en">Discuss in AI</span><span className="ctx-ar">{tI18n.menu.discussAI}</span>
                   </button>
                   <button className="context-item" onClick={() => { updateSegment(contextMenu.id, 'type', contextMenu.itemType === 'keep' ? 'remove' : 'keep'); setContextMenu(null); }} style={{ textAlign: "right", padding: "6px 8px", background: "transparent", border: "none", color: "var(--text-primary)", fontSize: "11px", borderRadius: "4px", cursor: "pointer", transition: "all 0.1s" }} onMouseEnter={e => e.currentTarget.style.background="rgba(255,255,255,0.1)"} onMouseLeave={e => e.currentTarget.style.background="transparent"}>
-                    {contextMenu.itemType === 'keep' ? '🚫 استبعاد المقطع' : '✔️ إبقاء المقطع'}
+                    <span className="ctx-en">{contextMenu.itemType === 'keep' ? 'Exclude Clip' : 'Keep Clip'}</span><span className="ctx-ar">{contextMenu.itemType === 'keep' ? tI18n.menu.excludeClip : tI18n.menu.keepClip}</span>
                   </button>
                   <button className="context-item" onClick={() => { handleSplitAtTime(effectiveOriginalTime); setContextMenu(null); }} style={{ textAlign: "right", padding: "6px 8px", background: "transparent", border: "none", color: "var(--text-primary)", fontSize: "11px", borderRadius: "4px", cursor: "pointer", transition: "all 0.1s" }} onMouseEnter={e => e.currentTarget.style.background="rgba(255,255,255,0.1)"} onMouseLeave={e => e.currentTarget.style.background="transparent"}>
-                    ✂️ قص عند المؤشر
+                    <span className="ctx-en">Split Here</span><span className="ctx-ar">{tI18n.menu.splitHere}</span>
                   </button>
                 </>
               )}
@@ -312,7 +623,7 @@ function Timeline({
                       <div style={{ fontSize: "9px", color: "var(--text-tertiary)", padding: "4px 8px" }}>الانتقالة</div>
                       {TRANSITIONS.map((tr) => {
                         const mc = project?.motionCodes?.[contextMenu.idx];
-                        const isActive = (mc?.transition || 'white-flash') === tr.id;
+                        const isActive = (mc?.transition || 'user-white') === tr.id;
                         return (
                           <button
                             key={tr.id}
@@ -367,8 +678,41 @@ function Timeline({
                     }
                     setContextMenu(null);
                   }} style={{ textAlign: "right", padding: "6px 8px", background: "transparent", border: "none", color: "#3498db", fontSize: "11px", borderRadius: "4px", cursor: "pointer", transition: "all 0.1s" }} onMouseEnter={e => e.currentTarget.style.background="rgba(52,152,219,0.12)"} onMouseLeave={e => e.currentTarget.style.background="transparent"}>
-                    💬 ناقش في AI
+                    <span className="ctx-en">Discuss in AI</span><span className="ctx-ar">{tI18n.menu.discussAI}</span>
                   </button>
+                  {/* تعديل نصوص الموشن (قالب) — جراحي، بلا AI، يشتغل حتى بلا رصيد */}
+                  {contextMenu.type === 'motion' && (() => {
+                    const mc = project?.motionCodes?.[contextMenu.idx];
+                    const tp = mc?.templateProps || {};
+                    const txt = Array.isArray(tp.words) ? tp.words.join(" ")
+                      : Array.isArray(tp.headline_words) ? tp.headline_words.join(" ")
+                      : typeof tp.headline === "string" ? tp.headline
+                      : Array.isArray(tp.lines) ? tp.lines.map((l) => (typeof l === "string" ? l : l.text)).filter(Boolean).join(" ")
+                      : (mc?.motionDescription || "");
+                    const template = mc?.template || "";
+                    const isIconCallout = template === "icon-callout";
+                    const hasImageSlot = ["image-headline-zoom", "arrow-trail", "circle-pop"].includes(template);
+                    const isTemplate = mc?.engine === "template" && template;
+                    return (
+                      <button className="context-item" onClick={() => {
+                        setImgSearch({ q: "", results: [], loading: false });
+                        const fields = motionTextFields(template, tp); // null لو نص واحد
+                        const fieldVals = {};
+                        if (fields) fields.forEach((f) => { fieldVals[f.key] = f.value; });
+                        setEditMotion({
+                          idx: contextMenu.idx, text: txt, template,
+                          isTemplate, isIconCallout, hasImageSlot,
+                          fields, fieldVals,
+                          icon: tp.icon || null, color: tp.color || "",
+                          imageUrl: null,
+                          curImage: tp.image || tp.icon_image || null,
+                        });
+                        setContextMenu(null);
+                      }} style={{ textAlign: "right", padding: "6px 8px", background: "transparent", border: "none", color: "var(--accent)", fontSize: "11px", borderRadius: "4px", cursor: "pointer", transition: "all 0.1s", width: "100%" }} onMouseEnter={e => e.currentTarget.style.background="rgba(201,160,78,0.14)"} onMouseLeave={e => e.currentTarget.style.background="transparent"}>
+                        <span className="ctx-en">Edit Motion</span><span className="ctx-ar">{tI18n.menu.editMotion}</span> (نص{isIconCallout ? " + أيقونة" : hasImageSlot ? " + صورة" : ""})
+                      </button>
+                    );
+                  })()}
                   {/* Convert broll <-> split */}
                   {(contextMenu.type === 'broll' || contextMenu.type === 'split') && (
                     <button className="context-item" onClick={async () => {
@@ -387,16 +731,16 @@ function Timeline({
                       } catch(e) { toast.error("فشل التحويل"); }
                       setContextMenu(null);
                     }} style={{ textAlign: "right", padding: "6px 8px", background: "transparent", border: "none", color: "var(--text-primary)", fontSize: "11px", borderRadius: "4px", cursor: "pointer", transition: "all 0.1s" }} onMouseEnter={e => e.currentTarget.style.background="rgba(255,255,255,0.1)"} onMouseLeave={e => e.currentTarget.style.background="transparent"}>
-                      {contextMenu.type === 'broll' ? '🔀 تحويل لسبلت' : '🎥 تحويل لبي رول'}
+                      <span className="ctx-en">{contextMenu.type === 'broll' ? 'Convert to Split' : 'Convert to B-roll'}</span><span className="ctx-ar">{contextMenu.type === 'broll' ? tI18n.menu.toSplit : tI18n.menu.toBroll}</span>
                     </button>
                   )}
                   <button className="context-item" onClick={() => { handleDeleteBroll(contextMenu.idx); setContextMenu(null); }} style={{ textAlign: "right", padding: "6px 8px", background: "transparent", border: "none", color: "#e74c3c", fontSize: "11px", borderRadius: "4px", cursor: "pointer", transition: "all 0.1s" }} onMouseEnter={e => e.currentTarget.style.background="rgba(231,76,60,0.1)"} onMouseLeave={e => e.currentTarget.style.background="transparent"}>
-                    🗑️ حذف العنصر
+                    <span className="ctx-en">Delete</span><span className="ctx-ar">{tI18n.menu.delete}</span>
                   </button>
                 </>
               )}
               <button className="context-item" onClick={() => setContextMenu(null)} style={{ textAlign: "right", padding: "6px 8px", background: "transparent", border: "none", color: "var(--text-secondary)", fontSize: "11px", borderRadius: "4px", cursor: "pointer", transition: "all 0.1s" }} onMouseEnter={e => e.currentTarget.style.background="rgba(255,255,255,0.1)"} onMouseLeave={e => e.currentTarget.style.background="transparent"}>
-                إلغاء
+                <span className="ctx-en">Cancel</span><span className="ctx-ar">{tI18n.menu.cancel}</span>
               </button>
             </div>
           )}
@@ -428,15 +772,15 @@ function Timeline({
               // playing from /sounds/.
               if (setPreviewVideoUrl) setPreviewVideoUrl(null);
             }}
-          >Cut</button>
-          <button className={`btn-mini ${showOriginal ? "active" : ""}`} onClick={() => { if (setCompareMode) setCompareMode(false); if (setMergedView) setMergedView(false); setShowOriginal(true); }}>أصلي</button>
+          >{tI18n.timeline.cut}</button>
+          <button className={`btn-mini ${showOriginal ? "active" : ""}`} onClick={() => { if (setCompareMode) setCompareMode(false); if (setMergedView) setMergedView(false); setShowOriginal(true); }}>{tI18n.timeline.original}</button>
           {/* "موحّد" — third view (user request). Collapses kept clips into a
               continuous bar with no visible cut boundaries. Playback still
               follows the cut sequence — only the timeline drawing changes. */}
           <button className={`btn-mini ${mergedView ? "active" : ""}`}
             onClick={() => { if (setCompareMode) setCompareMode(false); setShowOriginal(false); if (setPreviewVideoUrl) setPreviewVideoUrl(null); if (setMergedView) setMergedView(true); }}
             title="عرض التايم لاين موحّد — كليبات مدمجة بدون فواصل قص"
-          >موحّد</button>
+          >{tI18n.timeline.merged}</button>
           {previewVideoUrl && project?.segmentData?.segments?.length ? (
             <button
               className={`btn-mini ${compareMode ? "active" : ""}`}
@@ -498,84 +842,19 @@ function Timeline({
           {Object.entries(OVERLAY_COLORS).map(([key, c]) => (
             <span key={key} style={{ display: "flex", alignItems: "center", gap: "3px", fontSize: "9px", color: c.text, opacity: 0.9 }}>
               <span style={{ width: "8px", height: "8px", borderRadius: "50%", background: c.dot, display: "inline-block" }} />
-              {c.label}
+              {tI18n.timeline[key] || c.label}
             </span>
           ))}
         </div>
       </div>
 
-      {/* Transform panel — visible when exactly ONE overlay clip is selected.
-          Sliders for size + position + rotation. Mirrors the panel into the
-          live preview AND the render so what you tweak here is what ships
-          in the final MP4. User asked: "بدي امكانية بتحريك اللقطات الموجود
-          في التايم لاين كبيرول اكبرها او صغرها". */}
-      {selectedClips.length === 1 && (selectedClips[0].type === "broll" || selectedClips[0].type === "split") && (() => {
-        const idx = selectedClips[0].idx;
-        const mc = project?.motionCodes?.[idx];
-        if (!mc || !mc.filename) return null;
-        const tf = mc.transform || {};
-        const scale = tf.scale ?? 1;
-        const ox = tf.offsetX ?? 0;
-        const oy = tf.offsetY ?? 0;
-        const rot = tf.rotate ?? 0;
-        const apply = (next) => {
-          const updated = { ...mc, transform: { scale, offsetX: ox, offsetY: oy, rotate: rot, ...next } };
-          const newProject = { ...project, motionCodes: [...project.motionCodes] };
-          newProject.motionCodes[idx] = updated;
-          setProject(newProject);
-        };
-        const persist = async () => {
-          try {
-            await fetch("/api/project/update-broll", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ projectId, motionIndex: idx, transform: project.motionCodes[idx].transform }),
-            });
-          } catch (e) { toast.error("فشل حفظ التحويل"); }
-        };
-        const reset = async () => {
-          if (pushMotionUndo) pushMotionUndo();
-          apply({ scale: 1, offsetX: 0, offsetY: 0, rotate: 0 });
-          await persist();
-        };
-        const slider = (label, value, min, max, step, key, fmt) => (
-          <div style={{ display: "flex", alignItems: "center", gap: "6px", flex: 1, minWidth: 0 }}>
-            <span style={{ fontSize: "10px", color: "var(--text-secondary)", minWidth: "36px" }}>{label}</span>
-            <input type="range" min={min} max={max} step={step} value={value}
-              // Snapshot the BEFORE state on first interaction so Ctrl+Z
-              // restores it. mousedown / touchstart fire before the
-              // first onChange so we capture pre-drag state cleanly.
-              onMouseDown={() => pushMotionUndo && pushMotionUndo()}
-              onTouchStart={() => pushMotionUndo && pushMotionUndo()}
-              onChange={(e) => apply({ [key]: parseFloat(e.target.value) })}
-              onMouseUp={persist} onTouchEnd={persist}
-              style={{ flex: 1, accentColor: "var(--accent)" }} />
-            <span style={{ fontSize: "10px", color: "var(--text-tertiary)", fontFamily: "monospace", minWidth: "32px", textAlign: "right" }}>{fmt(value)}</span>
-          </div>
-        );
-        return (
-          <div data-transform-panel="1" style={{
-            display: "flex", flexWrap: "wrap", gap: "12px", alignItems: "center",
-            marginBottom: "4px", padding: "5px 10px",
-            background: "rgba(99,102,241,0.08)", border: "1px solid rgba(99,102,241,0.3)",
-            borderRadius: "6px", fontSize: "10px", direction: "rtl", flexShrink: 0,
-          }}>
-            <span style={{ fontWeight: 700, color: "#a5b4fc", whiteSpace: "nowrap" }}>
-              🎯 تحويل {selectedClips[0].type === "split" ? "السبلت" : "البي رول"}
-            </span>
-            {slider("حجم",   scale, 0.2, 3,    0.05, "scale",   (v) => `${(v*100).toFixed(0)}%`)}
-            {slider("X",     ox,    -100, 100, 1,    "offsetX", (v) => `${v.toFixed(0)}%`)}
-            {slider("Y",     oy,    -100, 100, 1,    "offsetY", (v) => `${v.toFixed(0)}%`)}
-            {slider("دوران", rot,   -180, 180, 1,    "rotate",  (v) => `${v.toFixed(0)}°`)}
-            <button onClick={reset} style={{ fontSize: "10px", padding: "3px 8px", background: "rgba(255,255,255,0.05)", border: "1px solid var(--border)", borderRadius: "4px", color: "var(--text-secondary)", cursor: "pointer" }}>
-              ↺ إعادة
-            </button>
-          </div>
-        );
-      })()}
+      {/* لوحة التحويل (حجم/موضع/دوران) أُزيلت بالكامل — طلب المستخدم.
+          التحكم صار كله بالسحب المباشر على المعاينة (ClipTransformOverlay):
+          سحب من داخل الإطار = تحريك، ومن الزوايا = تكبير/تصغير. طريقة واحدة
+          لكل شي بدل لوحة سلايدرات تنافس المعاينة على الانتباه. */}
 
       <div ref={timelineRef} onClick={handleTimelineClick}
-        onMouseMove={(e) => {
+        onPointerMove={(e) => {
           if (!dragging || !timelineRef.current) return;
           e.preventDefault();
           const rect = timelineRef.current.getBoundingClientRect();
@@ -589,7 +868,32 @@ function Timeline({
           // Playhead drag — pause + seek to correct time
           if (dragging.itemId === 'playhead') {
             if (videoRef?.current && !videoRef.current.paused) videoRef.current.pause();
-            seekTo(e.altKey ? baseTime : getSnappedTime(baseTime));
+            let target = e.altKey ? baseTime : getSnappedTime(baseTime);
+            // في العرض الموحّد المحور = وقت الإخراج (الكليبات مرصوصة)، فحساب
+            // baseTime بوقت أصلي غلط ويقفز البلاي-هيد. نحوّل موضع الماوس:
+            // نسبة → وقت إخراج → وقت أصلي، بلا سناب حتى يكون السحب سلساً.
+            const segsPH = project?.segmentData?.segments || [];
+            if (mergedView && segsPH.length) {
+              const outDur = segsPH.reduce((s, sg) => s + Math.max(0, (sg.end || 0) - (sg.start || 0)), 0) || 1;
+              const outFrac = Math.max(0, Math.min(1, xInTrack / Math.max(1, totalTrackWidth)));
+              const outT = outFrac * outDur;
+              let orig = null;
+              for (const s of segsPH) {
+                const oEnd = s.outputEnd ?? (s.outputStart + ((s.end || 0) - (s.start || 0)));
+                if (outT >= s.outputStart && outT <= oEnd) { orig = s.start + (outT - s.outputStart); break; }
+              }
+              if (orig == null) {
+                let best = null, bd = Infinity;
+                for (const s of segsPH) {
+                  const oEnd = s.outputEnd ?? (s.outputStart + ((s.end || 0) - (s.start || 0)));
+                  const dS = Math.abs((s.outputStart || 0) - outT); if (dS < bd) { bd = dS; best = s.start; }
+                  const dE = Math.abs(oEnd - outT); if (dE < bd) { bd = dE; best = s.end; }
+                }
+                orig = best != null ? best : outT;
+              }
+              target = orig;
+            }
+            seekTo(target);
             return;
           }
           if (dragging.itemId?.startsWith('decision') || dragging.itemId?.startsWith('silence')) {
@@ -601,6 +905,9 @@ function Timeline({
             updateSegment(dragging.itemId, dragging.edge, newTime);
           }
           if (dragging.itemId?.startsWith('broll-drag-')) {
+            // بوابة العتبة: لا نطبّق أي تحريك/تقليص إلا بعد أن يتجاوز المؤشر 5px من
+            // نقطة الضغط (downX). النقرة القصيرة (بلا تجاوز) تبقى تحديداً فقط بلا تعديل.
+            if (dragging.downX != null && Math.abs(e.clientX - dragging.downX) < DRAG_THRESHOLD_PX) return;
             const mcIdx = parseInt(dragging.itemId.replace('broll-drag-', ''));
             if (project?.motionCodes?.[mcIdx]) {
               const mc = project.motionCodes[mcIdx];
@@ -670,7 +977,13 @@ function Timeline({
               const currentEndOut = currentStartOut + currentDur;
               const newTimeOut = origToOut(newTime);
 
-              if (dragging.edge === 'start') {
+              if (dragging.edge === 'move') {
+                // تحريك الكتلة كاملة يمين/يسار: نزحزح البداية فقط (المدّة ثابتة).
+                // grab = إزاحة نقطة الإمساك داخل الكتلة وقت الضغط (وقت أصلي).
+                const grab = dragging.seed?.grab ?? 0;
+                updated.customStartTime = Math.max(0, newTime - grab);
+                updated.customDuration = currentDur;
+              } else if (dragging.edge === 'start') {
                 // Left handle: move the START edge. Keep the END fixed in
                 // output time so the clip ends where it used to end.
                 const newStartOut = Math.min(newTimeOut, currentEndOut - MIN_DUR);
@@ -690,11 +1003,23 @@ function Timeline({
             }
           }
         }}
-        onMouseUp={async () => {
-          if (dragging?.itemId?.startsWith('broll-drag-')) {
-            const mcIdx = parseInt(dragging.itemId.replace('broll-drag-', ''));
+        onPointerUp={async () => {
+          // امسك حالة السحب ثم امسحها **فوراً (متزامن)** قبل أي عمل غير متزامن. لو
+          // أجّلنا المسح لما بعد await الحفظ (~ثانية) يبقى dragging شغّالاً فتستمر
+          // الحركة بعد رفع الماوس (شكوى المستخدم: «يضل يتحرك ثانية كأني ماسك»).
+          const drag = dragging;
+          setDragging(null);
+          dragUndoPushedRef.current = false;
+          if (drag?.itemId?.startsWith('broll-drag-')) {
+            const mcIdx = parseInt(drag.itemId.replace('broll-drag-', ''));
             if (project?.motionCodes?.[mcIdx]) {
               const mc = project.motionCodes[mcIdx];
+              // حارس النقرة: لو ما تغيّر شي فعلاً (نقرة بلا سحب)، لا تحفظ ولا تعيد بناء.
+              const seedStart = drag.seed?.start;
+              const seedDur = drag.seed?.dur;
+              const startChanged = seedStart != null && Math.abs((mc.customStartTime ?? 0) - seedStart) > 0.0005;
+              const durChanged = seedDur != null && Math.abs((mc.customDuration ?? 0) - seedDur) > 0.0005;
+              if (!startChanged && !durChanged) return;
               try {
                 await fetch("/api/project/update-broll", {
                   method: "POST",
@@ -702,20 +1027,12 @@ function Timeline({
                   body: JSON.stringify({ projectId, motionIndex: mcIdx, customStartTime: mc.customStartTime, customDuration: mc.customDuration })
                 });
                 toast.success("تم تحديث موضع اللقطة");
-                // User wants every edit to immediately reflect in preview
-                // and render. Drag-resize/move only saved motion_codes —
-                // didn't trigger a project refresh + previewVideoUrl reset.
-                // Calling rebuildPreview wires it into the same flow as
-                // updateSegment (handleSaveAndRebuild), so the live preview
-                // updates instantly after the drag ends.
+                // يعيد بناء المعاينة فوراً بعد السحب (نفس مسار handleSaveAndRebuild).
                 if (rebuildPreview) await rebuildPreview();
               } catch(e) { toast.error("فشل حفظ التعديل"); }
             }
           }
-          setDragging(null);
-          dragUndoPushedRef.current = false;
         }}
-        onMouseLeave={() => { setDragging(null); dragUndoPushedRef.current = false; }}
         style={{ overflowX: "auto", position: "relative", cursor: dragging ? "col-resize" : "pointer", border: "1px solid var(--border)", borderRadius: "8px", background: "rgba(0,0,0,0.2)", direction: "ltr" }}>
         <div style={{ position: 'relative', width: `${zoomLevel * 100}%`, minWidth: '100%' }}>
 
@@ -726,12 +1043,21 @@ function Timeline({
               time → the equivalent ORIGINAL position so the cut clips and
               ticks line up against the original-time x-axis. */}
           <div style={{ height: "24px", position: "relative", borderBottom: "1px solid rgba(255,255,255,0.05)", background: "var(--bg-secondary)" }}>
-            <div className="track-bounds" style={{ position: "absolute", left: "65px", right: 0, top: 0, bottom: 0 }}>
+            <div ref={rulerRef} className="track-bounds" style={{ position: "absolute", left: "65px", right: 0, top: 0, bottom: 0 }}>
               {(() => {
                 const segs = project?.segmentData?.segments;
                 const useOutput = segs?.length && !showOriginal;
                 const outDur = useOutput ? segs.reduce((s, seg) => s + Math.max(0, (seg.end || 0) - (seg.start || 0)), 0) : (originalDur || 60);
-                const step = outDur > 60 ? 10 : 5;
+                // ───── تدرّج المسطرة كبرامج المونتاج ─────
+                // كانت الخطوة ثابتة (٥ أو ١٠ ثوانٍ) بلا نظر للتقريب، فالفيديو
+                // الطويل بلا زوم تتراكب أرقامه فوق بعض وتصير غير مقروءة.
+                // الآن نختار أصغر تدرّج «مرتّب» يترك ≥64 بكسل بين علامتين،
+                // فتتباعد تلقائياً كلما بعُدت وتتقارب كلما قرّبت.
+                const NICE_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800];
+                const pxPerSec = (rulerPx || 800) / Math.max(outDur, 0.001);
+                const MIN_LABEL_PX = 64;
+                const step = NICE_STEPS.find((s) => s * pxPerSec >= MIN_LABEL_PX)
+                  || NICE_STEPS[NICE_STEPS.length - 1];
                 const ticks = [];
                 for (let t = 0; t <= outDur; t += step) {
                   let pct;
@@ -758,7 +1084,7 @@ function Timeline({
                   if (pct > 100) continue;
                   ticks.push(
                     <div key={`ruler-${t}`} style={{ position: "absolute", left: `${pct}%`, top: 0, bottom: 0, borderLeft: "1px solid rgba(255,255,255,0.1)", paddingLeft: "4px", display: "flex", alignItems: "flex-end", paddingBottom: "2px" }}>
-                      <span style={{ fontSize: "9px", color: "rgba(255,255,255,0.4)", whiteSpace: "nowrap" }}>{Math.floor(t/60)}:{(Math.floor(t)%60).toString().padStart(2,'0')}</span>
+                      <span style={{ fontSize: "9px", color: "rgba(255,255,255,0.45)", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>{t >= 3600 ? `${Math.floor(t/3600)}:${String(Math.floor(t/60)%60).padStart(2,'0')}:${String(Math.floor(t)%60).padStart(2,'0')}` : `${Math.floor(t/60)}:${String(Math.floor(t)%60).padStart(2,'0')}`}</span>
                     </div>
                   );
                 }
@@ -776,7 +1102,7 @@ function Timeline({
               timelineRef={timelineRef} dragging={dragging} setDragging={setDragging}
               generatingBroll={generatingBroll} handleDeleteBroll={handleDeleteBroll}
               seekTo={seekTo} toast={toast} formatTime={formatTime}
-              setContextMenu={setContextMenu}
+              setContextMenu={setContextMenu} setSelectedItemIdx={setSelectedItemIdx}
               selectedClip={selectedClip} setSelectedClip={setSelectedClip}
               isClipSelected={isClipSelected} toggleClip={toggleClip}
               rebuildPreview={rebuildPreview}
@@ -809,8 +1135,15 @@ function Timeline({
                       <div
                         key={item.id}
                         className={`timeline-segment keep${isHighlighted ? ' ai-highlighted' : ''}`}
-                        onClick={(e) => { e.stopPropagation(); setSelectedItemIdx(timelineItems.indexOf(item)); seekTo(item.start); }}
-                        onDoubleClick={(e) => { e.stopPropagation(); updateSegment(item.id, 'type', 'remove'); }}
+                        onClick={(e) => { e.stopPropagation(); setSelectedClips([]); setSelectedItemIdx(timelineItems.indexOf(item)); seekTo(item.start); }}
+                        onDoubleClick={(e) => {
+                          // دبل-كليك يفتح قائمة الخيارات — لا يحذف. كان يستبعد
+                          // المقطع مباشرة، فنقرتان سريعتان بالخطأ تُخفيان اللقطة
+                          // وكل موشن/بيرول مربوط بها. الاستبعاد صار خياراً بالقائمة.
+                          e.preventDefault(); e.stopPropagation();
+                          setSelectedItemIdx(timelineItems.indexOf(item));
+                          setContextMenu({ x: e.clientX, y: e.clientY, type: 'video', id: item.id, itemType: 'keep' });
+                        }}
                         onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setSelectedItemIdx(timelineItems.indexOf(item)); setContextMenu({ x: e.clientX, y: e.clientY, type: 'video', id: item.id, itemType: 'keep' }); }}
                         style={{
                           position: "absolute", left: `${leftPct}%`, width: `${widthPct}%`,
@@ -851,8 +1184,14 @@ function Timeline({
                       onDragStart={(e) => {
                         e.dataTransfer.setData("application/json", JSON.stringify({ type: "timeline-segment", id: item.id, text: item.text, start: item.start, end: item.end }));
                       }}
-                      onClick={(e) => { e.stopPropagation(); setSelectedItemIdx(i); seekTo(item.start); }}
-                      onDoubleClick={(e) => { e.stopPropagation(); updateSegment(item.id, 'type', item.type === 'keep' ? 'remove' : 'keep'); }}
+                      onClick={(e) => { e.stopPropagation(); setSelectedClips([]); setSelectedItemIdx(i); seekTo(item.start); }}
+                      onDoubleClick={(e) => {
+                        // نفس القاعدة: القائمة لا الحذف. التبديل keep/remove
+                        // متاح داخلها («استبعاد المقطع» / «إبقاء المقطع»).
+                        e.preventDefault(); e.stopPropagation();
+                        setSelectedItemIdx(i);
+                        setContextMenu({ x: e.clientX, y: e.clientY, type: 'video', id: item.id, itemType: item.type });
+                      }}
                       onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setSelectedItemIdx(i); setContextMenu({ x: e.clientX, y: e.clientY, type: 'video', id: item.id, itemType: item.type }); }}
                       style={{
                         position: "absolute", left: `calc(${leftPct}% + 1px)`, width: `calc(${Math.max(widthPct, 0.15)}% - 2px)`,
@@ -867,14 +1206,14 @@ function Timeline({
                       }}
                       title={item.text}
                     >
-                      <div onMouseDown={(e) => { e.stopPropagation(); e.preventDefault(); setDragging({itemId: item.id, edge: 'start'}); }}
-                        style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: "6px", cursor: "col-resize", background: isSelected ? "rgba(255,255,255,0.4)" : "transparent", borderRadius: "4px 0 0 4px", zIndex: 11 }}
+                      <div onPointerDown={(e) => { if (e.button > 0) return; e.stopPropagation(); e.preventDefault(); setDragging({itemId: item.id, edge: 'start'}); }}
+                        style={{ position: "absolute", touchAction: "none", left: 0, top: 0, bottom: 0, width: "6px", cursor: "col-resize", background: isSelected ? "rgba(255,255,255,0.4)" : "transparent", borderRadius: "4px 0 0 4px", zIndex: 11 }}
                         onMouseEnter={(e) => e.currentTarget.style.background = "rgba(255,255,255,0.3)"}
                         onMouseLeave={(e) => { if (!dragging) e.currentTarget.style.background = isSelected ? "rgba(255,255,255,0.4)" : "transparent"; }}
                       />
                       {widthPct > 3 && <span style={{ fontSize: '9px', color: 'rgba(255,255,255,0.8)', whiteSpace: 'nowrap', padding: '0 8px', pointerEvents: 'none', userSelect: 'none' }}><span style={{color: 'rgba(255,255,255,0.4)', paddingRight: '4px'}}>مقطع {i + 1}</span> {item.text?.substring(0, 20)}</span>}
-                      <div onMouseDown={(e) => { e.stopPropagation(); e.preventDefault(); setDragging({itemId: item.id, edge: 'end'}); }}
-                        style={{ position: "absolute", right: 0, top: 0, bottom: 0, width: "6px", cursor: "col-resize", background: isSelected ? "rgba(255,255,255,0.4)" : "transparent", borderRadius: "0 4px 4px 0", zIndex: 11 }}
+                      <div onPointerDown={(e) => { if (e.button > 0) return; e.stopPropagation(); e.preventDefault(); setDragging({itemId: item.id, edge: 'end'}); }}
+                        style={{ position: "absolute", touchAction: "none", right: 0, top: 0, bottom: 0, width: "6px", cursor: "col-resize", background: isSelected ? "rgba(255,255,255,0.4)" : "transparent", borderRadius: "0 4px 4px 0", zIndex: 11 }}
                         onMouseEnter={(e) => e.currentTarget.style.background = "rgba(255,255,255,0.3)"}
                         onMouseLeave={(e) => { if (!dragging) e.currentTarget.style.background = isSelected ? "rgba(255,255,255,0.4)" : "transparent"; }}
                       />
@@ -931,8 +1270,8 @@ function Timeline({
             return (
             <div className="track-bounds" style={{ position: "absolute", left: "65px", right: 0, top: 0, bottom: 0, pointerEvents: "none", zIndex: 30 }}>
               <div
-                style={{ position: "absolute", left: `calc(${playPct}% - 6px)`, top: 0, bottom: 0, width: "14px", transition: "none", cursor: "col-resize", pointerEvents: "auto" }}
-                onMouseDown={(e) => { e.stopPropagation(); e.preventDefault(); setDragging({ itemId: 'playhead', edge: 'seek' }); }}
+                style={{ position: "absolute", left: `calc(${playPct}% - 6px)`, top: 0, bottom: 0, width: "14px", transition: "none", cursor: "col-resize", pointerEvents: "auto", touchAction: "none" }}
+                onPointerDown={(e) => { if (e.button > 0) return; e.stopPropagation(); e.preventDefault(); setDragging({ itemId: 'playhead', edge: 'seek' }); }}
               >
                 {/* Visible line */}
                 <div style={{ position: "absolute", left: "6px", top: 0, bottom: 0, width: "2px", background: "var(--accent)", pointerEvents: "none" }} />
@@ -964,7 +1303,10 @@ const OVERLAY_COLORS = {
   motion: { bg: "rgba(234,179,8,0.35)",   bgSel: "rgba(234,179,8,0.6)",   border: "rgba(234,179,8,0.6)",   text: "#fde047", dot: "#eab308", label: "موشن" },
 };
 
-function OverlaysLayer({ project, setProject, projectId, originalDur, effectiveOriginalTime, mergedView, timelineRef, dragging, setDragging, generatingBroll, handleDeleteBroll, seekTo, toast, formatTime, setContextMenu, selectedClip, setSelectedClip, isClipSelected, toggleClip, rebuildPreview }) {
+function OverlaysLayer({ project, setProject, projectId, originalDur, effectiveOriginalTime, mergedView, timelineRef, dragging, setDragging, generatingBroll, handleDeleteBroll, seekTo, toast, formatTime, setContextMenu, setSelectedItemIdx, selectedClip, setSelectedClip, isClipSelected, toggleClip, rebuildPreview }) {
+  // شارة نوع الكليب تتبع لغة الواجهة — الخطاف لازم يكون في **هذا** المكوّن،
+  // فـtI18n المعرَّف في Timeline لا يصل هنا (مكوّنان منفصلان).
+  const { t: tI18n } = useEditorLang();
   const isDraggingAnyBroll = dragging?.itemId?.startsWith('broll-drag');
   // ========================================================================
   // Build overlay list from the SHARED overlay plan — same numbers the render
@@ -1000,6 +1342,53 @@ function OverlaysLayer({ project, setProject, projectId, originalDur, effectiveO
     }
     return outSec;
   };
+
+  // مدة الإخراج (المقاطع المبقاة فقط) — يستخدمها origTimeToPct وcomputeDropTime
+  // معاً، فلازم تبقى نفس القيمة بالاتجاهين (زمن أصلي↔نسبة%).
+  const outDur = segs.reduce((s, sg) => s + Math.max(0, (sg.end || 0) - (sg.start || 0)), 0) || 1;
+
+  // عكس outputToOriginalSec: زمن أصلي → نسبة % على عرض المسار — نفس تحويل
+  // leftPct/widthPct للكليبات (بند: كليب التمويه لازم يطابق مكان الهبوط الفعلي
+  // حرفياً، بما فيه العرض الموحّد mergedView).
+  const origTimeToPct = (origT) => {
+    if (mergedView && segs.length > 0) {
+      for (const sg of segs) {
+        if (origT >= sg.start && origT <= sg.end) return (((sg.outputStart || 0) + (origT - sg.start)) / outDur) * 100;
+      }
+      let best = 0, bestDist = Infinity;
+      for (const sg of segs) {
+        const dS = Math.abs((sg.start || 0) - origT);
+        if (dS < bestDist) { bestDist = dS; best = sg.outputStart || 0; }
+        const eOut = (sg.outputStart || 0) + Math.max(0, (sg.end || 0) - (sg.start || 0));
+        const dE = Math.abs((sg.end || 0) - origT);
+        if (dE < bestDist) { bestDist = dE; best = eOut; }
+      }
+      return (best / outDur) * 100;
+    }
+    return (origT / (originalDur || 1)) * 100;
+  };
+
+  // زمن الإفلات من موضع الماوس — نفس الصيغة المكرَّرة بكل onDrop فروع أدناه،
+  // مُستخرجة هنا لِـ dragover (كليب التمويه) وللإفلات الفعلي معاً.
+  //
+  // بند مهم: بالعرض الموحّد (mergedView) المسار مرسوم بمقاطع القص متلاصقة
+  // (بلا فراغات للمحذوف)، يعني كل بكسل بالشاشة = زمن إخراج (outDur) لا زمن
+  // أصلي (originalDur الكامل شامل المحذوف). قبل هذا التصحيح كنا نحسب الكسر
+  // كأنه زمن أصلي مباشرة، فيقفز الوقت الفعلي غالباً خارج كل مقطع (لأن
+  // originalDur أكبر بكثير من outDur لما يكون فيه قص كثير)، فيسقط دايماً على
+  // fallback "أقرب حافة" بـ origTimeToPct ويثبت على بداية المقطع. الحل: احسب
+  // زمن الإخراج أولاً ثم حوّله لزمن أصلي عبر outputToOriginalSec.
+  const computeDropTime = (e) => {
+    const rect = timelineRef.current?.getBoundingClientRect();
+    if (!rect) return 0;
+    const x = e.clientX - rect.left + timelineRef.current.scrollLeft - 65;
+    const w = (timelineRef.current.firstElementChild?.offsetWidth || timelineRef.current.scrollWidth) - 65;
+    const frac = Math.max(0, Math.min(1, x / Math.max(1, w)));
+    if (mergedView && segs.length > 0) return outputToOriginalSec(frac * outDur);
+    return frac * originalDur;
+  };
+  const [dragGhost, setDragGhost] = useState(null);
+  const GHOST_MIN_PX = 56; // أقل عرض بكسل لكليب التمويه — بدونه يصير خط رفيع بالفيديوهات الطويلة.
 
   // Build a list of PARTS, not overlays. Each overlay from the plan can split
   // into multiple parts (one per kept segment it crosses). Rendering one div
@@ -1070,21 +1459,23 @@ function OverlaysLayer({ project, setProject, projectId, originalDur, effectiveO
   return (
     <div
       style={{ height: "46px", position: "relative", background: isDraggingAnyBroll ? "rgba(52,152,219,0.12)" : "rgba(255,255,255,0.02)" }}
-      onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; e.currentTarget.style.background = "rgba(52,152,219,0.15)"; }}
-      onDragLeave={(e) => { e.currentTarget.style.background = "rgba(255,255,255,0.02)"; }}
+      onDragOver={(e) => {
+        e.preventDefault(); e.dataTransfer.dropEffect = "copy"; e.currentTarget.style.background = "rgba(52,152,219,0.15)";
+        const trackWidthPx = (timelineRef.current?.firstElementChild?.offsetWidth || timelineRef.current?.scrollWidth || 0) - 65;
+        setDragGhost({ time: computeDropTime(e), dur: readDragDuration(e, 3), trackWidthPx });
+      }}
+      onDragLeave={(e) => { e.currentTarget.style.background = "rgba(255,255,255,0.02)"; setDragGhost(null); }}
       onDrop={async (e) => {
         e.preventDefault();
         e.currentTarget.style.background = "rgba(255,255,255,0.02)";
+        setDragGhost(null);
         const textData = e.dataTransfer.getData("text/plain");
         if (textData) {
           try {
             const dragData = JSON.parse(textData);
             if (dragData.type === "sidebar-broll" && dragData.motionIndex !== undefined) {
-              const rect = timelineRef.current?.getBoundingClientRect();
-              if (!rect) return;
-              const x = e.clientX - rect.left + timelineRef.current.scrollLeft - 65;
-              const w = (timelineRef.current.firstElementChild?.offsetWidth || timelineRef.current.scrollWidth) - 65;
-              const dropTime = Math.max(0, (x / Math.max(1, w)) * originalDur);
+              if (!timelineRef.current) return;
+              const dropTime = computeDropTime(e);
               try {
                 await fetch("/api/project/update-broll", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({ projectId, motionIndex: dragData.motionIndex, customStartTime: dropTime }) });
                 toast.success(`تم نقل اللقطة لـ ${formatTime(dropTime)}`);
@@ -1093,12 +1484,45 @@ function OverlaysLayer({ project, setProject, projectId, originalDur, effectiveO
                 if (rebuildPreview) await rebuildPreview();
               } catch(err) { toast.error(err.message); }
               return;
+            } else if (dragData.type === "motion-template" && dragData.template) {
+              // مكتبة الموشن: أضف قالباً مثبّتاً عند موضع الإفلات.
+              if (!timelineRef.current) return;
+              const dropTime = computeDropTime(e);
+              toast.info("جاري إضافة الموشن...");
+              try {
+                const add = await fetch("/api/project/add-motion", {
+                  method: "POST", headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    projectId,
+                    customStartTime: dropTime,
+                    motionType: "template",
+                    motionDescription: dragData.label || "موشن",
+                    templateOverride: dragData.template,
+                    templateProps: dragData.props || { words: dragData.words, highlight_idx: dragData.highlight_idx },
+                  }),
+                }).then(r => r.json());
+                if (add.error) { toast.error(add.error); return; }
+                const built = await fetch("/api/project/build-motion-template", {
+                  method: "POST", headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ projectId, motionIndex: add.motionIndex }),
+                }).then(r => r.json());
+                if (built.error) { toast.error(built.error); return; }
+                // موشن مضاف يدوياً لازم ياخذ الوش/هت مثل باقي الموشنات.
+                try {
+                  await fetch("/api/project/auto-sfx", {
+                    method: "POST", headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ projectId }),
+                  });
+                } catch {}
+                toast.success(`تم إضافة الموشن عند ${formatTime(dropTime)}`);
+                const proj = await fetch(`/api/project?id=${projectId}`).then(r => r.json());
+                setProject(proj);
+                if (rebuildPreview) await rebuildPreview();
+              } catch (err) { toast.error(err.message); }
+              return;
             } else if (dragData.type === "stock-video" && dragData.url) {
-              const rect = timelineRef.current?.getBoundingClientRect();
-              if (!rect) return;
-              const x = e.clientX - rect.left + timelineRef.current.scrollLeft - 65;
-              const w = (timelineRef.current.firstElementChild?.offsetWidth || timelineRef.current.scrollWidth) - 65;
-              const dropTime = Math.max(0, (x / Math.max(1, w)) * originalDur);
+              if (!timelineRef.current) return;
+              const dropTime = computeDropTime(e);
               toast.info("جاري إضافة لقطة Pexels...");
               const fd = new FormData();
               fd.append("projectId", projectId);
@@ -1123,11 +1547,8 @@ function OverlaysLayer({ project, setProject, projectId, originalDur, effectiveO
         if (!files || files.length === 0) return;
         const file = files[0];
         if (!file.type.startsWith("video/") && !file.type.startsWith("image/")) { toast.error("فقط ملفات فيديو أو صور"); return; }
-        const rect = timelineRef.current?.getBoundingClientRect();
-        if (!rect) return;
-        const x = e.clientX - rect.left + timelineRef.current.scrollLeft - 65;
-        const w = (timelineRef.current.firstElementChild?.offsetWidth || timelineRef.current.scrollWidth) - 65;
-        const dropTime = Math.max(0, (x / Math.max(1, w)) * originalDur);
+        if (!timelineRef.current) return;
+        const dropTime = computeDropTime(e);
         toast.info(`جاري رفع "${file.name}" عند ${formatTime(dropTime)}...`);
         const fd = new FormData();
         fd.append("projectId", projectId);
@@ -1167,6 +1588,28 @@ function OverlaysLayer({ project, setProject, projectId, originalDur, effectiveO
         </label>
       </div>
       <div className="track-bounds" style={{ position: "absolute", left: "65px", right: 0, top: 0, bottom: 0 }}>
+        {/* كليب تمويه أثناء السحب — يبيّن مكان الهبوط بدقّة (نفس تحويل leftPct
+            للكليبات الحقيقية) قبل ما يفلت المستخدم الماوس. */}
+        {dragGhost && (() => {
+          const leftPct = origTimeToPct(dragGhost.time);
+          // عرض بالبكسل (مو نسبة) — نسبة ثابتة على فيديو طويل (دقائق) تطلع
+          // شبه صفر وتظهر كخط رفيع. trackWidthPx مُحسوبة وقت dragover (بند:
+          // ممنوع قراءة ref.current أثناء الرندر) + حد أدنى GHOST_MIN_PX.
+          const widthPx = Math.max((dragGhost.dur / (originalDur || 1)) * Math.max(1, dragGhost.trackWidthPx || 0), GHOST_MIN_PX);
+          return (
+            <div style={{
+              position: "absolute", left: `${leftPct}%`, width: `${widthPx}px`, top: "6px", bottom: "6px",
+              background: "rgba(52,152,219,0.25)", border: "2px dashed rgba(93,173,226,0.9)",
+              borderRadius: "6px", pointerEvents: "none", zIndex: 15,
+              display: "flex", alignItems: "center", justifyContent: "center",
+              backdropFilter: "blur(1px)",
+            }}>
+              <span style={{ fontSize: "10px", fontWeight: 700, color: "#eaf4fc", background: "rgba(26,26,28,0.75)", borderRadius: "4px", padding: "1px 5px", whiteSpace: "nowrap" }}>
+                {formatTime(dragGhost.time)}
+              </span>
+            </div>
+          );
+        })()}
         {allOverlays.map((m, overlayIdx) => {
           const colors = OVERLAY_COLORS[m.type] || OVERLAY_COLORS.broll;
           // In merged view, each overlay is positioned by OUTPUT time so
@@ -1210,9 +1653,11 @@ function OverlaysLayer({ project, setProject, projectId, originalDur, effectiveO
           const clipClass = `${m.type}-tl-clip overlay-tl-clip`;
           // Only the first part shows the text label, so a split overlay reads
           // as one clip (with continued boxes) instead of "موشن موشن موشن".
-          const baseIcon = m.type === 'motion' ? '✨ موشن' : m.type === 'split' ? '🔀 سبلت' : (m.filename ? '🎥 بي رول' : (generatingBroll && generatingBroll.has(m.realIdx)) ? null : '📹 مفقود');
+          // أسماء نصّية صرفة بلا أيقونات (طلب المستخدم) — والحالة تبقى بعلامة
+          // صغيرة لأنها معلومة تحذيرية مهمة (تقليص/لن يظهر).
+          const baseIcon = m.type === 'motion' ? tI18n.timeline.motion : m.type === 'split' ? tI18n.timeline.split : (m.filename ? tI18n.timeline.broll : (generatingBroll && generatingBroll.has(m.realIdx)) ? null : 'مفقود');
           const statusBadge = m.status === 'shrunk' ? ' ✂️' : (m.status === 'dropped' ? ' ⚠️' : '');
-          const continuedBadge = (!m.isFirstPart) ? ' ⇠' : '';
+          const continuedBadge = (!m.isFirstPart) ? '⇠' : '';
           const icon = m.isFirstPart ? (baseIcon ? baseIcon + statusBadge : baseIcon) : continuedBadge;
           const isDropped = m.status === 'dropped';
           const reasonMsg = isDropped
@@ -1225,10 +1670,34 @@ function OverlaysLayer({ project, setProject, projectId, originalDur, effectiveO
 
           return (
             <div key={`overlay-tl-${m.realIdx}-p${m.partIdx}`} className={clipClass}
+              onPointerDown={(e) => {
+                // سحب الكليب (موشن/بيرول/سبلت) يمين/يسار. كان التحريك للموشن
+                // فقط، والبيرول/السبلت بلا تحريك إطلاقاً (شكوى المستخدم). كما
+                // كان pointerTime محسوباً على محور الزمن الأصلي الخطي فينكسر
+                // grab في العرض الموحّد — نستخدم computeDropTime (نفس تحويل
+                // الإفلات المُصلَّح: بكسل → زمن إخراج → زمن أصلي).
+                // لو ما تحرّك (نقرة فقط) فحارس onMouseUp يتجاهل الحفظ.
+                if (e.button !== 0) return;
+                if (!timelineRef.current) return;
+                const pointerTime = computeDropTime(e);
+                e.stopPropagation();
+                // downX = نقطة الضغط لبوابة العتبة (تُقرأ في onMouseMove داخل Timeline).
+                setDragging({ itemId: `broll-drag-${m.realIdx}`, edge: 'move', downX: e.clientX, seed: { start: m.fullStart, dur: m.fullEnd - m.fullStart, grab: pointerTime - m.fullStart } });
+              }}
               onClick={(e) => {
                 e.stopPropagation();
-                if (!(e.metaKey || e.ctrlKey)) seekTo(m.clipStart);
+                // المؤشّر ما يقفز إلا لو كان **خارج** الكليب. كان كل نقرة ترجّعه
+                // لبداية اللقطة، فيضيع مكانك كل ما اخترت كليباً لتعديله — وأنت
+                // أصلاً واقف داخله تشوف النتيجة. النطاق = العنصر كاملاً
+                // (fullStart..fullEnd) لا الجزء المرئي، فالكليب المقسوم على
+                // قصّات يُعامل كوحدة واحدة. كله بالزمن الأصلي مثل effectiveOriginalTime.
+                const spanStart = m.fullStart ?? m.clipStart;
+                const spanEnd = m.fullEnd ?? (m.clipStart + (m.clipDur || 0));
+                const inside = effectiveOriginalTime >= spanStart && effectiveOriginalTime <= spanEnd;
+                if (!(e.metaKey || e.ctrlKey) && !inside) seekTo(m.clipStart);
                 toggleClip(m.type, m.realIdx, e.metaKey || e.ctrlKey);
+                // امسح تحديد مقطع الفيديو عند تحديد أوفرلي (تحديد واحد فقط).
+                if (!(e.metaKey || e.ctrlKey)) setSelectedItemIdx && setSelectedItemIdx(null);
                 // Surface the clip in the AI chat panel immediately so the
                 // user can type "بدّلها بصورة..." without going through the
                 // right-click menu. Uses the raw motionCode (m.realIdx maps
@@ -1246,10 +1715,26 @@ function OverlaysLayer({ project, setProject, projectId, originalDur, effectiveO
                     if (mc.filename) {
                       previewUrl = `/api/video?id=${projectId}&type=file&filename=${encodeURIComponent(mc.filename)}`;
                       previewKind = /\.(jpe?g|png|webp|gif)$/i.test(mc.filename) ? "image" : "video";
+                    } else if (mc.templateProps?.image && /^https?:\/\//.test(mc.templateProps.image)) {
+                      // موشن قالب فيه صورة (arrow-trail/circle-pop/…) → صورته المصدر (رابط بعيد).
+                      previewUrl = mc.templateProps.image;
+                      previewKind = "image";
+                    } else if (mc.props?.imageUrl) {
+                      // موشن يحمل صورة محلية (motion_visual_N.jpg) أو رابط.
+                      const iu = mc.props.imageUrl;
+                      previewUrl = /^https?:\/\//.test(iu) ? iu : `/api/video?id=${projectId}&type=file&filename=${encodeURIComponent(iu)}`;
+                      previewKind = "image";
                     } else if (mc.thumbnail) {
                       previewUrl = mc.thumbnail;
                       previewKind = "image";
                     }
+                    // مقابض التحكم على المعاينة (ClipTransformOverlay) —
+                    // البي رول/السبلت فقط، والموشن ما له تحويل بصري.
+                    window.dispatchEvent(new CustomEvent("editor:transform-clip", {
+                      detail: (mc.type === "broll" || mc.type === "split") && mc.filename
+                        ? { idx: m.realIdx, type: mc.type }
+                        : null,
+                    }));
                     window.dispatchEvent(new CustomEvent("chat:select-clip", {
                       detail: {
                         id: `mc-${m.realIdx}`,
@@ -1265,6 +1750,7 @@ function OverlaysLayer({ project, setProject, projectId, originalDur, effectiveO
                   }
                 } catch {}
               }}
+              onDoubleClick={(e) => { e.preventDefault(); e.stopPropagation(); setContextMenu({ x: e.clientX, y: e.clientY, type: m.type, idx: m.realIdx }); }}
               onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setContextMenu({ x: e.clientX, y: e.clientY, type: m.type, idx: m.realIdx }); }}
               style={{
                 position: "absolute", left: `${leftPct}%`, width: `${widthPct}%`, top: "6px", bottom: "6px",
@@ -1277,32 +1763,41 @@ function OverlaysLayer({ project, setProject, projectId, originalDur, effectiveO
                   ? (m.isFirstPart ? "6px 2px 2px 6px" : m.isLastPart ? "2px 6px 6px 2px" : "2px")
                   : "6px",
                 display: "flex", alignItems: "center", justifyContent: "center",
-                overflow: "visible", cursor: "pointer", zIndex: isSelected ? 11 : (isDraggingThis ? 10 : 3)
+                overflow: "visible", cursor: isDraggingThis ? "grabbing" : "grab", zIndex: isSelected ? 11 : (isDraggingThis ? 10 : 3),
+                touchAction: "none" // الإصبع يسحب الكليب بدل ما يسكرول التايم لاين
               }}
               title={`${m.motionDescription || m.brollKeywords || ''}\n${formatTime(m.fullStart)} — ${formatTime(m.fullEnd)}${reasonMsg ? '\n' + reasonMsg : ''}\n(كليك يمين للخيارات)`}>
               {isDraggingThis && m.isFirstPart && (
                 <div style={{ position: "absolute", left: 0, top: "-40px", bottom: "-10px", width: "100%", border: `2px dashed ${colors.dot}`, background: `${colors.bg.replace('0.3', '0.05')}`, pointerEvents: "none", zIndex: 1, borderRadius: "6px" }} />
               )}
-              {showLeftHandle && <div onMouseDown={(e) => {
+              {showLeftHandle && <div onPointerDown={(e) => {
+                if (e.button > 0) return;
                 e.stopPropagation(); e.preventDefault();
                 // Seed uses the FULL overlay span (across all parts), not this
                 // one visual piece — resizing acts on the whole clip.
-                setDragging({ itemId: `broll-drag-${m.realIdx}`, edge: 'start', seed: { start: m.fullStart, dur: m.fullEnd - m.fullStart } });
+                setDragging({ itemId: `broll-drag-${m.realIdx}`, edge: 'start', downX: e.clientX, seed: { start: m.fullStart, dur: m.fullEnd - m.fullStart } });
               }}
-                style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: "6px", cursor: "col-resize", background: isDraggingThis ? `${colors.dot}99` : "transparent", borderRadius: "5px 0 0 5px", zIndex: 11 }}
+                style={{ position: "absolute", touchAction: "none", left: 0, top: 0, bottom: 0, width: "6px", cursor: "col-resize", background: isDraggingThis ? `${colors.dot}99` : "transparent", borderRadius: "5px 0 0 5px", zIndex: 11 }}
                 onMouseEnter={(e) => e.currentTarget.style.background = `${colors.dot}99`}
                 onMouseLeave={(e) => { if (!dragging) e.currentTarget.style.background = "transparent"; }}
               />}
-              <span style={{ fontSize: "9px", color: colors.text, fontWeight: 600, whiteSpace: "nowrap", padding: "0 8px" }}>
+              {/* الاسم **داخل** الكليب: كان span عادياً بلا حدود فيطفح خارج
+                  الكليب الصغير ويتراكب مع جيرانه. الآن يُقصّ بعرض الكليب —
+                  فالكليب الضيّق ما يبيّن اسمه حتى تقرّب (سلوك برامج المونتاج). */}
+              <span
+                className="overlay-tl-label"
+                style={{ color: colors.text }}
+              >
                 {icon || (
-                  <span style={{ display: "flex", alignItems: "center", gap: "4px", animation: "pulse 1.5s infinite" }}>جاري الإعداد...</span>
+                  <span style={{ animation: "pulse 1.5s infinite" }}>جاري الإعداد...</span>
                 )}
               </span>
-              {showRightHandle && <div onMouseDown={(e) => {
+              {showRightHandle && <div onPointerDown={(e) => {
+                if (e.button > 0) return;
                 e.stopPropagation(); e.preventDefault();
-                setDragging({ itemId: `broll-drag-${m.realIdx}`, edge: 'end', seed: { start: m.fullStart, dur: m.fullEnd - m.fullStart } });
+                setDragging({ itemId: `broll-drag-${m.realIdx}`, edge: 'end', downX: e.clientX, seed: { start: m.fullStart, dur: m.fullEnd - m.fullStart } });
               }}
-                style={{ position: "absolute", right: 0, top: 0, bottom: 0, width: "6px", cursor: "col-resize", background: isDraggingThis ? `${colors.dot}99` : "transparent", borderRadius: "0 5px 5px 0", zIndex: 11 }}
+                style={{ position: "absolute", touchAction: "none", right: 0, top: 0, bottom: 0, width: "6px", cursor: "col-resize", background: isDraggingThis ? `${colors.dot}99` : "transparent", borderRadius: "0 5px 5px 0", zIndex: 11 }}
                 onMouseEnter={(e) => e.currentTarget.style.background = `${colors.dot}99`}
                 onMouseLeave={(e) => { if (!dragging) e.currentTarget.style.background = "transparent"; }}
               />}
@@ -1443,11 +1938,13 @@ function AudioTracksLayer({ project, setProject, projectId, originalDur, effecti
       }
       setAudioDragging(null);
     };
-    window.addEventListener("mousemove", handleMove);
-    window.addEventListener("mouseup", handleUp);
+    window.addEventListener("pointermove", handleMove);
+    window.addEventListener("pointerup", handleUp);
+    window.addEventListener("pointercancel", handleUp);
     return () => {
-      window.removeEventListener("mousemove", handleMove);
-      window.removeEventListener("mouseup", handleUp);
+      window.removeEventListener("pointermove", handleMove);
+      window.removeEventListener("pointerup", handleUp);
+      window.removeEventListener("pointercancel", handleUp);
     };
   }, [audioDragging, outputDur, project]);
 
@@ -1498,7 +1995,8 @@ function AudioTracksLayer({ project, setProject, projectId, originalDur, effecti
 
         return (
           <div key={track.id}
-            onMouseDown={(e) => {
+            onPointerDown={(e) => {
+              if (e.button > 0) return;
               if (e.target.dataset.handle) return; // skip if clicking handle
               e.stopPropagation();
               setAudioDragging({
@@ -1518,12 +2016,13 @@ function AudioTracksLayer({ project, setProject, projectId, originalDur, effecti
               borderRadius: "6px",
               display: "flex", alignItems: "center", justifyContent: "center",
               overflow: "visible", cursor: audioDragging?.trackId === track.id ? "grabbing" : "grab", zIndex: 3,
-              boxShadow: "0 2px 6px rgba(251,191,36,0.15)",
+              boxShadow: "0 2px 6px rgba(251,191,36,0.15)", touchAction: "none",
             }}
             title={`${track.label || track.originalName}\nالبداية (output): ${formatTime(track.startTime)}\nالطول: ${dur.toFixed(1)}s\nالمستوى: ${Math.round((track.volume || 0.5) * 100)}%`}
           >
             {/* Resize handle - start */}
-            <div data-handle="start" onMouseDown={(e) => {
+            <div data-handle="start" onPointerDown={(e) => {
+              if (e.button > 0) return;
               e.stopPropagation();
               setAudioDragging({
                 trackId: track.id,
@@ -1533,7 +2032,7 @@ function AudioTracksLayer({ project, setProject, projectId, originalDur, effecti
                 startDuration: track.duration || 5,
               });
             }}
-              style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: "5px", cursor: "col-resize", background: "rgba(251,191,36,0.6)", borderRadius: "5px 0 0 5px", zIndex: 12 }}
+              style={{ position: "absolute", touchAction: "none", left: 0, top: 0, bottom: 0, width: "5px", cursor: "col-resize", background: "rgba(251,191,36,0.6)", borderRadius: "5px 0 0 5px", zIndex: 12 }}
             />
 
             <span style={{ fontSize: "9px", color: "#fbbf24", fontWeight: 700, whiteSpace: "nowrap", padding: "0 12px", textShadow: "0 1px 2px rgba(0,0,0,0.5)", pointerEvents: "none" }}>
@@ -1541,7 +2040,8 @@ function AudioTracksLayer({ project, setProject, projectId, originalDur, effecti
             </span>
 
             {/* Resize handle - end */}
-            <div data-handle="end" onMouseDown={(e) => {
+            <div data-handle="end" onPointerDown={(e) => {
+              if (e.button > 0) return;
               e.stopPropagation();
               setAudioDragging({
                 trackId: track.id,
@@ -1558,14 +2058,14 @@ function AudioTracksLayer({ project, setProject, projectId, originalDur, effecti
             <button
               data-handle="volume"
               onClick={(e) => { e.stopPropagation(); setVolumePopup(volumePopup === track.id ? null : track.id); }}
-              onMouseDown={(e) => e.stopPropagation()}
+              onPointerDown={(e) => e.stopPropagation()}
               style={{ position: "absolute", left: "8px", top: "2px", background: "rgba(0,0,0,0.6)", border: "none", color: "#fbbf24", borderRadius: "3px", width: "20px", height: "18px", fontSize: "10px", cursor: "pointer", zIndex: 13, display: "flex", alignItems: "center", justifyContent: "center" }}
               title="مستوى الصوت"
             >🔊</button>
 
             {/* Volume popup */}
             {volumePopup === track.id && (
-              <div onClick={(e) => e.stopPropagation()} onMouseDown={(e) => e.stopPropagation()} style={{
+              <div onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()} style={{
                 position: "absolute", bottom: "calc(100% + 6px)", left: "0",
                 background: "rgba(30,30,32,0.97)", border: "1px solid rgba(251,191,36,0.4)",
                 borderRadius: "8px", padding: "10px", zIndex: 100, minWidth: "160px",
@@ -1583,7 +2083,7 @@ function AudioTracksLayer({ project, setProject, projectId, originalDur, effecti
                       audioTracks: (prev.audioTracks || []).map(t => t.id === track.id ? { ...t, volume: v } : t)
                     }));
                   }}
-                  onMouseUp={(e) => updateTrack(track.id, { volume: parseFloat(e.target.value) })}
+                  onPointerUp={(e) => updateTrack(track.id, { volume: parseFloat(e.target.value) })}
                   style={{ width: "100%", accentColor: "#fbbf24" }}
                 />
                 <div style={{ fontSize: "10px", color: "var(--text-tertiary)", marginTop: "8px", marginBottom: "4px" }}>
@@ -1597,7 +2097,7 @@ function AudioTracksLayer({ project, setProject, projectId, originalDur, effecti
                       audioTracks: (prev.audioTracks || []).map(t => t.id === track.id ? { ...t, duration: d } : t)
                     }));
                   }}
-                  onMouseUp={(e) => updateTrack(track.id, { duration: parseFloat(e.target.value) })}
+                  onPointerUp={(e) => updateTrack(track.id, { duration: parseFloat(e.target.value) })}
                   style={{ width: "100%", accentColor: "#fbbf24" }}
                 />
               </div>
@@ -1606,7 +2106,7 @@ function AudioTracksLayer({ project, setProject, projectId, originalDur, effecti
             <button
               data-handle="delete"
               onClick={(e) => { e.stopPropagation(); deleteTrack(track.id); }}
-              onMouseDown={(e) => e.stopPropagation()}
+              onPointerDown={(e) => e.stopPropagation()}
               style={{ position: "absolute", right: "8px", top: "2px", background: "rgba(231,76,60,0.85)", border: "none", color: "white", borderRadius: "4px", width: "18px", height: "18px", fontSize: "10px", lineHeight: "16px", padding: 0, cursor: "pointer", zIndex: 13 }}
             >✕</button>
           </div>

@@ -1,6 +1,8 @@
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { NextResponse } from "next/server";
 import { denyIfNotOwner } from "@/lib/ownership";
 import { renderToken } from "@/lib/internal-key";
+import { activeInputPath } from "@/lib/enhanced-audio";
 import { readFile, stat } from "fs/promises";
 import { join } from "path";
 import { existsSync, createReadStream, statSync } from "fs";
@@ -16,7 +18,7 @@ export async function GET(request) {
     return NextResponse.json({ error: "مطلوب معرف المشروع" }, { status: 400 });
   }
 
-  const projectDir = join(/*turbopackIgnore: true*/ process.cwd(), "projects", projectId);
+  const projectDir = join(/*turbopackIgnore: true*/ PROJECTS_ROOT, projectId);
   const metaPath = join(projectDir, "meta.json");
 
   if (!existsSync(metaPath)) {
@@ -46,7 +48,9 @@ export async function GET(request) {
     }
     filePath = join(projectDir, "audio-tracks", filename);
   } else {
-    filePath = meta.inputPath;
+    // زر «تحسين الصوت» يبدّل مصدر المعاينة بين الأصل والنسخة المحسّنة —
+    // فيسمع المستخدم الفرق من الفيديو نفسه بدل مشغّل مقارنة منفصل.
+    filePath = activeInputPath(projectDir, meta);
   }
 
   if (!existsSync(filePath)) {
@@ -54,7 +58,10 @@ export async function GET(request) {
   }
 
   const ext = filePath.split('.').pop()?.toLowerCase();
-  let contentType = ext === 'mov' ? 'video/mp4' : ext === 'webm' ? 'video/webm' : ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : ext === 'gif' ? 'image/gif' : ext === 'html' ? 'text/html; charset=utf-8' : 'video/mp4';
+  // ملفات الصوت (audio.wav / enhanced_audio.wav) تُطلب عبر type=file لمقارنة
+  // «قبل/بعد» في لوحة التأثيرات — بلا نوع صحيح المتصفح يرفض تشغيلها.
+  const AUDIO_TYPES = { wav: 'audio/wav', mp3: 'audio/mpeg', m4a: 'audio/mp4', ogg: 'audio/ogg', aac: 'audio/aac' };
+  let contentType = AUDIO_TYPES[ext] || (ext === 'mov' ? 'video/mp4' : ext === 'webm' ? 'video/webm' : ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : ext === 'gif' ? 'image/gif' : ext === 'html' ? 'text/html; charset=utf-8' : 'video/mp4');
   if (type === "audiotrack") {
     contentType = ext === 'mp3' ? 'audio/mpeg' : ext === 'wav' ? 'audio/wav' : ext === 'm4a' ? 'audio/mp4' : ext === 'ogg' ? 'audio/ogg' : 'audio/mpeg';
   }

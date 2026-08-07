@@ -1,5 +1,5 @@
 "use client";
-import { memo, useEffect, useCallback, useMemo, useRef } from "react";
+import { memo, useEffect, useCallback, useMemo, useRef, useState } from "react";
 import { getFontFamily, DEFAULT_FONT_ID } from "@/lib/fonts";
 import { computeOverlayPlan, computeSplitRuns } from "@/lib/overlay-timing";
 import { handoffTransformCss } from "@/lib/motion-handoff";
@@ -13,6 +13,7 @@ import LiveHookOverlay from "./LiveHookOverlay";
 import LiveHook5Overlay from "./LiveHook5Overlay";
 import LiveHook6Overlay from "./LiveHook6Overlay";
 import LiveBrollOverlay from "./LiveBrollOverlay";
+import ClipTransformOverlay from "./ClipTransformOverlay";
 import LiveTopMotionOverlay from "./LiveTopMotionOverlay";
 import LiveIconsOverlay from "./LiveIconsOverlay";
 import LiveAudioOverlay from "./LiveAudioOverlay";
@@ -43,6 +44,12 @@ function VideoPlayer({
   handleSplitAtTime, seekTo,
   project,
   captionStyle,
+  captionTick,
+  captionYPosition,
+  captionScale,
+  captionBlend,
+  hlText,
+  hlBg,
   hookStyle,
   headlineStyle,
   fontId,
@@ -58,11 +65,48 @@ function VideoPlayer({
   onPlayStateChange,
   compareMode, setCompareMode,
   setProject,
+  pushMotionUndo,
 }) {
   const renderedRef = useRef(null);
   const edgeBlurRef = useRef(null);   // hookStyle 4 opening edge motion-blur
   const headlineText = project?.headlines?.[0] || "";
   const fx = effectsSettings || {};
+
+  // ───── دبل-كليك على كلمة الكابشن لتعديلها (نقطة ٢) — event-driven، بلا polling ─────
+  // الـiframe يبقى شفّافاً للنقر؛ عند الدبل-كليك على المسرح نسأل iframe الكابشن
+  // «أي كلمة هنا؟» (elementFromPoint) فيرجّع هويتها → نعرض حقل تعديل صغير فوقها →
+  // الحفظ عبر edit-caption-word (بالوقت الأصلي) + تحديث تفاؤلي محلي. صفر تكلفة
+  // خاملة (مستمع رسالة واحد فقط، لا polling).
+  const [editingLine, setEditingLine] = useState(null); // { lineStart, lineEnd, text, rect }
+  const onStageDoubleClick = useCallback((e) => {
+    const ifr = typeof document !== "undefined" && document.querySelector('iframe[title="caption-layer"]');
+    if (!ifr || !ifr.contentWindow) return;
+    const r = ifr.getBoundingClientRect();
+    // داخل مساحة الكابشن؟ نمرّر الإحداثيات النسبية لـ iframe ليحدّد الجملة.
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) return;
+    e.preventDefault(); // امنع ملء الشاشة الافتراضي للفيديو عند الدبل-كليك
+    if (videoRef?.current && !videoRef.current.paused) videoRef.current.pause();
+    ifr.contentWindow.postMessage({ type: "caption-hittest", x: e.clientX - r.left, y: e.clientY - r.top }, "*");
+  }, [videoRef]);
+  const saveCaptionLine = useCallback(async (newTextRaw) => {
+    const L = editingLine;
+    setEditingLine(null);
+    if (!L) return;
+    const newText = String(newTextRaw ?? "").trim();
+    if (!newText || newText === String(L.text || "").trim()) return;
+    if (L.lineStart == null) return; // بلا وقت أصلي لا نقدر نطابق
+    try {
+      const res = await fetch("/api/project/edit-caption-line", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ projectId, lineStart: L.lineStart, lineEnd: L.lineEnd, newText }),
+      });
+      if (!res.ok) return;
+      // تحديث مضمون: أعِد جلب المشروع من القرص (المصدر) — يتغيّر توقيع الكابشن
+      // فيُعاد تحميل الـiframe بالنص الجديد فوراً (بدل الاعتماد على تحديث تفاؤلي).
+      const p = await fetch(`/api/project?id=${projectId}`).then((r) => r.json()).catch(() => null);
+      if (p && !p.error && setProject) setProject(p);
+    } catch { /* فشل صامت — الكابشن يبقى كما هو */ }
+  }, [editingLine, projectId, setProject]);
 
   // Kinetic Handoff (m14) — push-in + slide on the live video around each
   // TEMPLATE motion, matching the renderer's #cut tweens (preview == render).
@@ -272,7 +316,7 @@ function VideoPlayer({
   return (
     <>
       {/* Video Player */}
-      <div className="player-container" style={{ position: "relative", overflow: "hidden", containerType: "size" }}>
+      <div className="player-container" onDoubleClick={onStageDoubleClick} style={{ position: "relative", overflow: "hidden", containerType: "size" }}>
 
         {/* Auto Zoom wrapper */}
         <div style={{
@@ -387,6 +431,18 @@ function VideoPlayer({
               />
             )}
 
+            {/* مقابض حجم/موضع اللقطة فوق المعاينة — تظهر عند تحديد بي رول/سبلت
+                من التايم لاين. تُرسم بنفس تحويل طبقة البيرول فما تسحبه هنا هو
+                ما يخرج في الفيديو النهائي. */}
+            {!showOriginal && !inCompareMode && !previewVideoUrl && (
+              <ClipTransformOverlay
+                project={project}
+                setProject={setProject}
+                projectId={projectId}
+                pushMotionUndo={pushMotionUndo}
+              />
+            )}
+
             {/* نمط «سبلت موشن»: الموشن العلوي المتواصل (iframe نصف علوي seek-driven).
                 نفس بوابات بقية الطبقات الحية. */}
             {!showOriginal && !inCompareMode && !previewVideoUrl && project?.mode === "split-motion" && (
@@ -429,8 +485,41 @@ function VideoPlayer({
                 isPlaying={isPlaying}
                 fontId={fontId}
                 captionStyle={captionStyle}
+                captionTick={captionTick}
+                captionY={captionYPosition}
+                captionScale={captionScale}
+                captionBlend={captionBlend}
+                hlText={hlText}
+                hlBg={hlBg}
                 hookStyle={hookStyle}
                 noHook={noHook}
+                onWordClick={setEditingLine}
+              />
+            )}
+
+            {/* نقطة ٢: حقل تعديل جملة الكابشن العائم — يظهر فوق الجملة عند الدبل-كليك.
+                Enter يحفظ، Esc يلغي، وينحفظ أيضاً عند النقر خارجه. */}
+            {editingLine && (
+              <input
+                autoFocus
+                defaultValue={editingLine.text}
+                onFocus={(e) => e.currentTarget.select()}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") { e.preventDefault(); saveCaptionLine(e.currentTarget.value); }
+                  else if (e.key === "Escape") { e.preventDefault(); setEditingLine(null); }
+                }}
+                onBlur={(e) => saveCaptionLine(e.currentTarget.value)}
+                style={{
+                  position: "absolute",
+                  left: `${Math.max(6, editingLine.rect.x - 8)}px`,
+                  top: `${editingLine.rect.y - 2}px`,
+                  height: `${Math.max(editingLine.rect.h + 4, 30)}px`,
+                  width: `${Math.max(editingLine.rect.w + 24, 180)}px`,
+                  zIndex: 20, textAlign: "center", direction: "rtl",
+                  fontSize: "16px", fontWeight: 700, color: "#111",
+                  background: "#fff", border: "2px solid #fbbf24", borderRadius: "8px",
+                  padding: "0 8px", outline: "none", boxShadow: "0 4px 16px rgba(0,0,0,0.5)",
+                }}
               />
             )}
 
@@ -480,6 +569,7 @@ function VideoPlayer({
                 project={project}
                 projectId={projectId}
                 currentTime={currentTime}
+                isPlaying={isPlaying}
                 setProject={setProject}
               />
             )}

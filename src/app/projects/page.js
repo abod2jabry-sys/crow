@@ -1,6 +1,7 @@
 "use client";
 import Link from "next/link";
 import { useEffect, useState, useCallback } from "react";
+import { notify } from "@/lib/notify";
 
 // ═══════════════════════════════════════════════════════════════════════
 // بنر "أهم التحديثات" — عدّل المحتوى هنا فقط (أو خلّه null لإخفاء البنر).
@@ -156,6 +157,19 @@ function PodcastPreview() {
   );
 }
 
+// ستايلات شريط الإحصائيات (هوية رمادي/أبيض).
+const statCardStyle = {
+  background: "var(--bg-secondary)",
+  border: "1px solid var(--border)",
+  borderRadius: "14px",
+  padding: "14px 16px",
+};
+const statLabelStyle = { fontSize: "12px", color: "var(--text-tertiary)", marginBottom: "6px", fontWeight: 600 };
+const statValueStyle = { fontSize: "22px", fontWeight: 800, color: "var(--text-primary)", lineHeight: 1.2 };
+const statSubStyle = { fontSize: "12px", fontWeight: 600, color: "var(--text-tertiary)" };
+const statBarTrackStyle = { height: "4px", borderRadius: "999px", background: "var(--bg-tertiary)", marginTop: "10px", overflow: "hidden" };
+const statBarFillStyle = { height: "100%", borderRadius: "999px", background: "linear-gradient(90deg, var(--accent-dark), var(--accent))" };
+
 export default function ProjectsPage() {
   const [projects, setProjects] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -163,6 +177,11 @@ export default function ProjectsPage() {
   const [search, setSearch] = useState("");
   const [deletingId, setDeletingId] = useState(null);
   const [bannerOpen, setBannerOpen] = useState(false);
+  const [account, setAccount] = useState(null);
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [modeFilter, setModeFilter] = useState("all");
+  const [sortBy, setSortBy] = useState("newest");
+  const [renamingId, setRenamingId] = useState(null);
 
   const fetchProjects = useCallback(async () => {
     try {
@@ -183,6 +202,20 @@ export default function ProjectsPage() {
     fetchProjects();
   }, [fetchProjects]);
 
+  // بيانات الحساب (الباقة/الكردت/الفيديوهات) لشريط الإحصائيات.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch("/api/account");
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!cancelled) setAccount(data);
+      } catch {}
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
   // البنر يظهر إلا لو المستخدم أخفى **هذه النسخة** بالضبط.
   useEffect(() => {
     if (!UPDATES_BANNER) return;
@@ -200,7 +233,12 @@ export default function ProjectsPage() {
   };
 
   const handleDelete = async (id, name) => {
-    if (!confirm(`حذف المشروع "${name}"؟ لا يمكن التراجع.`)) return;
+    const okDelete = await notify.confirm({
+      title: "حذف المشروع؟",
+      message: `«${name}» — ما تقدر ترجّعه بعد الحذف.`,
+      confirmText: "احذف", danger: true,
+    });
+    if (!okDelete) return;
     setDeletingId(id);
     try {
       const res = await fetch(`/api/projects?id=${id}`, { method: "DELETE" });
@@ -208,9 +246,34 @@ export default function ProjectsPage() {
       if (data.error) throw new Error(data.error);
       setProjects((prev) => prev.filter((p) => p.id !== id));
     } catch (e) {
-      alert("فشل الحذف: " + e.message);
+      notify.error("تعذّر حذف المشروع. جرّب مرة ثانية.");
+      console.error("[projects] delete failed:", e);
     } finally {
       setDeletingId(null);
+    }
+  };
+
+  const handleRename = async (id, currentName) => {
+    const name = await notify.prompt({
+      title: "إعادة تسمية المشروع",
+      defaultValue: currentName, placeholder: "اسم المشروع",
+    });
+    if (!name || !name.trim() || name.trim() === currentName) return;
+    setRenamingId(id);
+    try {
+      const res = await fetch("/api/projects", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, name: name.trim() }),
+      });
+      const data = await res.json();
+      if (data.error) throw new Error(data.error);
+      setProjects((prev) => prev.map((p) => (p.id === id ? { ...p, fileName: data.fileName } : p)));
+    } catch (e) {
+      notify.error("تعذّرت إعادة التسمية. جرّب مرة ثانية.");
+      console.error("[projects] rename failed:", e);
+    } finally {
+      setRenamingId(null);
     }
   };
 
@@ -252,18 +315,58 @@ export default function ProjectsPage() {
     return total;
   };
 
+  // تجميع الحالات لفلاتر أبسط: جاهز / قيد العمل / مكتمل / فشل.
+  const statusGroup = (s) =>
+    s === "ready" ? "ready"
+    : s === "done" ? "done"
+    : s === "failed" ? "failed"
+    : "working";
+
+  const STATUS_FILTERS = [
+    { id: "all", label: "الكل" },
+    { id: "ready", label: "جاهز للتعديل" },
+    { id: "working", label: "قيد العمل" },
+    { id: "done", label: "مكتمل" },
+    { id: "failed", label: "فشل" },
+  ];
+
+  const SORTS = [
+    { id: "newest", label: "الأحدث" },
+    { id: "oldest", label: "الأقدم" },
+    { id: "largest", label: "الأكبر حجماً" },
+    { id: "longest", label: "الأطول مدة" },
+  ];
+
   const filtered = (() => {
+    let list = projects;
+    if (statusFilter !== "all") list = list.filter((p) => statusGroup(p.status) === statusFilter);
+    if (modeFilter !== "all") list = list.filter((p) => (p.mode || "ai") === modeFilter);
+
     const q = normalize(search);
-    if (!q) return projects;
-    const tokens = q.split(" ").filter(Boolean);
-    return projects
-      .map((p) => ({ p, score: scoreProject(p, tokens) }))
-      .filter((x) => x.score > 0)
-      .sort((a, b) => b.score - a.score)
-      .map((x) => x.p);
+    if (q) {
+      const tokens = q.split(" ").filter(Boolean);
+      return list
+        .map((p) => ({ p, score: scoreProject(p, tokens) }))
+        .filter((x) => x.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .map((x) => x.p);
+    }
+
+    const sorted = [...list];
+    if (sortBy === "oldest") sorted.sort((a, b) => (a.updatedAt || 0) - (b.updatedAt || 0));
+    else if (sortBy === "largest") sorted.sort((a, b) => (b.fileSize || 0) - (a.fileSize || 0));
+    else if (sortBy === "longest") sorted.sort((a, b) => (b.duration || 0) - (a.duration || 0));
+    else sorted.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    return sorted;
   })();
 
   const totalSize = projects.reduce((sum, p) => sum + (p.fileSize || 0), 0);
+
+  // إحصائيات الحساب لشريط اللوحة.
+  const sub = account?.subscription;
+  const isAdminSub = sub?.plan === "admin";
+  const videosLeft = sub && sub.videosQuota != null ? Math.max(0, sub.videosQuota - (sub.videosUsed || 0)) : null;
+  const daysLeft = sub?.periodEnd ? Math.max(0, Math.ceil((sub.periodEnd - Date.now()) / 86400_000)) : null;
 
   return (
     <div className="projects-page" style={{ minHeight: "100vh", padding: "28px 24px 48px", maxWidth: "1280px", margin: "0 auto" }}>
@@ -293,6 +396,60 @@ export default function ProjectsPage() {
           </button>
         </div>
       </div>
+
+      {/* ───── شريط الإحصائيات: الباقة / الفيديوهات / الكردت / المساحة ───── */}
+      {sub && (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: "12px", marginBottom: "24px" }}>
+
+          <div style={statCardStyle}>
+            <div style={statLabelStyle}>🎬 فيديوهات متبقية</div>
+            <div style={statValueStyle}>
+              {isAdminSub ? "∞" : videosLeft}
+              {!isAdminSub && sub.videosQuota != null && (
+                <span style={statSubStyle}> من {sub.videosQuota}</span>
+              )}
+            </div>
+            {!isAdminSub && sub.videosQuota > 0 && (
+              <div style={statBarTrackStyle}>
+                <div style={{ ...statBarFillStyle, width: `${Math.min(100, (videosLeft / sub.videosQuota) * 100)}%` }} />
+              </div>
+            )}
+          </div>
+
+          <div style={statCardStyle}>
+            <div style={statLabelStyle}>⚡ رصيد الكردت</div>
+            <div style={statValueStyle}>
+              {isAdminSub ? "∞" : sub.balance}
+              {!isAdminSub && sub.creditsQuota != null && (
+                <span style={statSubStyle}> من {sub.creditsQuota}</span>
+              )}
+            </div>
+            {!isAdminSub && sub.creditsQuota > 0 && (
+              <div style={statBarTrackStyle}>
+                <div style={{ ...statBarFillStyle, width: `${Math.min(100, (sub.balance / sub.creditsQuota) * 100)}%` }} />
+              </div>
+            )}
+          </div>
+
+          <div style={statCardStyle}>
+            <div style={statLabelStyle}>💾 المساحة المستخدمة</div>
+            <div style={statValueStyle}>{formatBytes(totalSize)}</div>
+            <div style={{ ...statSubStyle, marginTop: "6px" }}>{projects.length} مشروع</div>
+          </div>
+
+          <div style={statCardStyle}>
+            <div style={statLabelStyle}>👤 الباقة</div>
+            <div style={statValueStyle}>{sub.planLabel}</div>
+            <div style={{ ...statSubStyle, marginTop: "6px" }}>
+              {isAdminSub
+                ? "صلاحيات كاملة"
+                : sub.status !== "active"
+                ? <span style={{ color: "var(--warning)" }}>منتهية — جدّد اشتراكك</span>
+                : daysLeft != null ? `تتجدد خلال ${daysLeft} يوم` : ""}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ───── بنر أهم التحديثات (مكان جاهز — عدّل UPDATES_BANNER فوق) ───── */}
       {UPDATES_BANNER && bannerOpen && (
@@ -327,7 +484,7 @@ export default function ProjectsPage() {
           <h2 style={{ fontSize: "18px", fontWeight: 800 }}>🎬 قوالب المونتاج</h2>
           <span style={{ fontSize: "13px", color: "var(--text-tertiary)" }}>اختر طريقة وابدأ مشروع جديد</span>
         </div>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: "14px" }}>
+        <div style={{ display: "flex", gap: "14px", overflowX: "auto", paddingBottom: "8px", scrollbarWidth: "thin" }}>
           {MODE_ORDER.map((m) => {
             const meta = MODE_META[m];
             return (
@@ -336,7 +493,8 @@ export default function ProjectsPage() {
                 href={`/upload?mode=${m}`}
                 style={{
                   display: "flex", gap: "14px", alignItems: "center",
-                  padding: "16px", borderRadius: "16px", textDecoration: "none",
+                  width: "285px", flexShrink: 0,
+                  padding: "14px", borderRadius: "16px", textDecoration: "none",
                   background: "var(--bg-secondary)", border: `1.5px solid ${meta.color}33`,
                   transition: "border-color 0.15s, transform 0.15s, box-shadow 0.15s",
                 }}
@@ -361,7 +519,8 @@ export default function ProjectsPage() {
             href="/podcast/upload"
             style={{
               display: "flex", gap: "14px", alignItems: "center",
-              padding: "16px", borderRadius: "16px", textDecoration: "none",
+              width: "285px", flexShrink: 0,
+              padding: "14px", borderRadius: "16px", textDecoration: "none",
               background: "var(--bg-secondary)", border: "1.5px solid #f59e0b33",
               transition: "border-color 0.15s, transform 0.15s, box-shadow 0.15s",
             }}
@@ -384,7 +543,8 @@ export default function ProjectsPage() {
             href="/lipsync/upload"
             style={{
               display: "flex", gap: "14px", alignItems: "center",
-              padding: "16px", borderRadius: "16px", textDecoration: "none",
+              width: "285px", flexShrink: 0,
+              padding: "14px", borderRadius: "16px", textDecoration: "none",
               background: "var(--bg-secondary)", border: "1.5px solid #10b98133",
               transition: "border-color 0.15s, transform 0.15s, box-shadow 0.15s",
             }}
@@ -406,9 +566,58 @@ export default function ProjectsPage() {
 
       {/* ───── مشاريعك (تحت) ───── */}
       <section>
-        <div style={{ display: "flex", alignItems: "baseline", gap: "10px", marginBottom: "14px" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "14px", flexWrap: "wrap" }}>
           <h2 style={{ fontSize: "18px", fontWeight: 800 }}>📁 مشاريعك</h2>
           <span style={{ fontSize: "13px", color: "var(--text-tertiary)" }}>{filtered.length} مشروع</span>
+
+          <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", marginInlineStart: "auto", alignItems: "center" }}>
+            {STATUS_FILTERS.map((f) => (
+              <button
+                key={f.id}
+                onClick={() => setStatusFilter(f.id)}
+                style={{
+                  padding: "6px 12px", borderRadius: "999px", fontSize: "12px", fontWeight: 700,
+                  cursor: "pointer", transition: "all 0.15s",
+                  border: `1px solid ${statusFilter === f.id ? "var(--accent-dark)" : "var(--border)"}`,
+                  background: statusFilter === f.id ? "rgba(203,213,225,0.14)" : "transparent",
+                  color: statusFilter === f.id ? "var(--text-primary)" : "var(--text-tertiary)",
+                }}
+              >
+                {f.label}
+              </button>
+            ))}
+
+            <select
+              value={modeFilter}
+              onChange={(e) => setModeFilter(e.target.value)}
+              style={{
+                padding: "6px 10px", borderRadius: "999px", fontSize: "12px", fontWeight: 700,
+                border: "1px solid var(--border)", background: "var(--bg-secondary)",
+                color: modeFilter === "all" ? "var(--text-tertiary)" : "var(--text-primary)", cursor: "pointer",
+              }}
+              title="فلترة حسب القالب"
+            >
+              <option value="all">كل القوالب</option>
+              {MODE_ORDER.map((m) => (
+                <option key={m} value={m}>{MODE_META[m].label}</option>
+              ))}
+            </select>
+
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value)}
+              style={{
+                padding: "6px 10px", borderRadius: "999px", fontSize: "12px", fontWeight: 700,
+                border: "1px solid var(--border)", background: "var(--bg-secondary)",
+                color: "var(--text-secondary)", cursor: "pointer",
+              }}
+              title="الترتيب"
+            >
+              {SORTS.map((s) => (
+                <option key={s.id} value={s.id}>{s.label}</option>
+              ))}
+            </select>
+          </div>
         </div>
 
         {error && (
@@ -420,8 +629,31 @@ export default function ProjectsPage() {
         {loading && projects.length === 0 ? (
           <div style={{ textAlign: "center", padding: "56px 16px", color: "var(--text-secondary)" }}>⏳ جاري التحميل...</div>
         ) : filtered.length === 0 ? (
-          <div style={{ textAlign: "center", padding: "56px 16px", color: "var(--text-secondary)", border: "1px dashed var(--border)", borderRadius: "16px" }}>
-            {search ? `لا توجد نتائج لـ "${search}"` : "ما عندك مشاريع بعد — اختر قالباً من فوق وابدأ أول واحد!"}
+          <div style={{ textAlign: "center", padding: "64px 16px", border: "1px dashed var(--border)", borderRadius: "16px" }}>
+            {search || statusFilter !== "all" || modeFilter !== "all" ? (
+              <div style={{ color: "var(--text-secondary)" }}>
+                <div style={{ fontSize: "34px", marginBottom: "10px" }}>🔍</div>
+                <div>لا توجد نتائج مطابقة{search ? ` لـ "${search}"` : ""}</div>
+                <button
+                  className="btn btn-ghost"
+                  style={{ marginTop: "12px", fontSize: "13px" }}
+                  onClick={() => { setSearch(""); setStatusFilter("all"); setModeFilter("all"); }}
+                >
+                  ✕ امسح الفلاتر
+                </button>
+              </div>
+            ) : (
+              <div>
+                <div style={{ fontSize: "40px", marginBottom: "12px" }}>🎬</div>
+                <div style={{ fontSize: "17px", fontWeight: 800, color: "var(--text-primary)", marginBottom: "6px" }}>ابدأ أول مشروع لك</div>
+                <div style={{ fontSize: "13px", color: "var(--text-secondary)", marginBottom: "18px", lineHeight: 1.7 }}>
+                  ارفع فيديو متحدّث وخلّ الذكاء الاصطناعي يقصّه ويضيف الكابشن والموشن والبي رول تلقائياً.
+                </div>
+                <Link href="/upload?mode=ai" className="btn btn-primary" style={{ padding: "10px 24px", fontSize: "14px" }}>
+                  ✨ ابدأ بقالب AI كامل
+                </Link>
+              </div>
+            )}
           </div>
         ) : (
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(290px, 1fr))", gap: "16px" }}>
@@ -450,7 +682,6 @@ export default function ProjectsPage() {
                 >
                   <div style={{ position: "relative", width: "100%", height: "150px", borderRadius: "10px", overflow: "hidden", background: "#000", display: "flex", alignItems: "center", justifyContent: "center" }}>
                     {thumbSrc ? (
-                      // eslint-disable-next-line jsx-a11y/media-has-caption
                       <video src={thumbSrc} muted preload="metadata" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
                     ) : (
                       <span style={{ fontSize: "34px", opacity: 0.4 }}>🎬</span>
@@ -474,9 +705,21 @@ export default function ProjectsPage() {
                     </button>
                   </div>
 
-                  <h3 style={{ fontSize: "15px", fontWeight: "600", lineHeight: "1.4", wordBreak: "break-word", minHeight: "42px" }}>
-                    🎥 {p.fileName}
-                  </h3>
+                  <div style={{ display: "flex", alignItems: "flex-start", gap: "6px", minHeight: "42px" }}>
+                    <h3 style={{ fontSize: "15px", fontWeight: "600", lineHeight: "1.4", wordBreak: "break-word", flex: 1 }}>
+                      🎥 {p.fileName}
+                    </h3>
+                    <button
+                      onClick={() => handleRename(p.id, p.fileName)}
+                      disabled={renamingId === p.id}
+                      title="إعادة تسمية"
+                      style={{ background: "transparent", border: "none", color: "var(--text-tertiary)", cursor: "pointer", padding: "2px 6px", borderRadius: "6px", fontSize: "13px", flexShrink: 0 }}
+                      onMouseEnter={(e) => { e.currentTarget.style.color = "var(--text-primary)"; e.currentTarget.style.background = "rgba(255,255,255,0.08)"; }}
+                      onMouseLeave={(e) => { e.currentTarget.style.color = "var(--text-tertiary)"; e.currentTarget.style.background = "transparent"; }}
+                    >
+                      {renamingId === p.id ? "⏳" : "✏️"}
+                    </button>
+                  </div>
 
                   <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px", fontSize: "12px", color: "var(--text-secondary)" }}>
                     <div>⏱ {formatDuration(p.duration)}</div>

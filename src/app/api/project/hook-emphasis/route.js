@@ -3,15 +3,17 @@
 // and the choice is PERSISTED as `emph:true` on the word — preview and render
 // both read the stored flag, so it never changes on re-render (the caption-AI
 // non-determinism lesson: decide once, store, reuse).
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { readFile, writeFile } from "fs/promises";
 import { join } from "path";
 import { NextResponse } from "next/server";
+import { serverError } from "@/lib/api-error";
 import { claudeChat } from "@/lib/claude";
 
 export async function POST(request) {
   try {
     const { projectId, force } = await request.json();
-    const dir = join(process.cwd(), "projects", projectId);
+    const dir = join(PROJECTS_ROOT, projectId);
     const capPath = join(dir, "captions.json");
     const captions = JSON.parse(await readFile(capPath, "utf-8"));
     const hook = captions[0];
@@ -58,6 +60,6 @@ ${numbered}
     return NextResponse.json({ ok: true, indices });
   } catch (err) {
     console.error("[HookEmphasis] error:", err);
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return serverError("project/hook-emphasis", err);
   }
 }

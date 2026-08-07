@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { getSessionUser, findUserById } from "@/lib/auth";
 import { getDb } from "@/lib/db";
-import { setPlan, adjustCredits, ledgerFor } from "@/lib/credits";
+import { setPlan, adjustCredits, ledgerFor, estimateUsage, PLANS, subscriptionSummary } from "@/lib/credits";
+import { sendTemplate } from "@/lib/email";
 
 export const dynamic = "force-dynamic";
 
@@ -28,7 +29,25 @@ export async function POST(request) {
     if (op === "setPlan") {
       const r = setPlan(userId, plan);
       if (!r.ok) return NextResponse.json({ error: r.error }, { status: 400 });
-      return NextResponse.json({ ok: true });
+      // إيميل «تم تفعيل اشتراكك» — للباقات المدفوعة فقط (لا للتجريبية ولا للإلغاء).
+      let emailed = null;
+      if (plan === "basic" || plan === "pro") {
+        const s = subscriptionSummary(userId);
+        const res = await sendTemplate("subscribed", {
+          to: target.email,
+          vars: {
+            name: target.name || "",
+            email: target.email,
+            plan: PLANS[plan]?.label || plan,
+            videos: s.videosQuota,
+            credits: s.creditsQuota,
+            periodEnd: new Date(s.periodEnd).toLocaleDateString("ar-EG", { year: "numeric", month: "long", day: "numeric" }),
+          },
+          origin: new URL(request.url).origin,
+        });
+        emailed = res.ok ? true : (res.skipped ? null : false);
+      }
+      return NextResponse.json({ ok: true, emailed });
     }
     if (op === "adjustCredits") {
       const r = adjustCredits(userId, delta);
@@ -62,7 +81,15 @@ export async function GET(request) {
     }
     const userId = new URL(request.url).searchParams.get("userId");
     if (!userId) return NextResponse.json({ error: "userId مطلوب." }, { status: 400 });
-    return NextResponse.json({ ledger: ledgerFor(userId, 100) });
+    // التفصيل يُحسب من **كل** الصفوف (مو آخر ١٠٠ فقط) حتى تكون الأرقام صحيحة؛
+    // وجدول العرض يبقى آخر ١٠٠ عملية.
+    const allRows = getDb()
+      .prepare("SELECT action, amount FROM credit_ledger WHERE user_id = ?")
+      .all(userId);
+    return NextResponse.json({
+      ledger: ledgerFor(userId, 100),
+      usage: estimateUsage(allRows),
+    });
   } catch (err) {
     console.error("[admin/user GET]", err);
     return NextResponse.json({ error: "تعذّر جلب السجل." }, { status: 500 });

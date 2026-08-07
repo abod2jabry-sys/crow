@@ -5,8 +5,8 @@ import { sfxUrl } from "@/lib/sfx-library";
 // بحد أقصى 7 كلمات؛ بعدها تختفي الشاشة والكابشن ويكمل الفيديو عادي. بدون هدلاين.
 
 import { useEffect, useMemo, useRef } from "react";
+import { hookWordCount } from "@/lib/caption-layer";
 
-const MAX_HOOK_WORDS = 7;
 const FADE = 0.25; // ثانية fade للشاشة السوداء
 
 export default function LiveHookOverlay({ project, currentTime, fontFamily }) {
@@ -17,7 +17,7 @@ export default function LiveHookOverlay({ project, currentTime, fontFamily }) {
     const cap = captions[0];
     if (!cap || cap.startTime == null) return null;
     const words = (cap.words || [])
-      .slice(0, MAX_HOOK_WORDS)
+      .slice(0, hookWordCount(cap.words))
       .map((w) => ({
         content: w.text || w.content,
         outStart: w.globalStart ?? w.startTime ?? cap.startTime,
@@ -45,13 +45,15 @@ export default function LiveHookOverlay({ project, currentTime, fontFamily }) {
     if (!hook || !inWindow) { sfx.current.lastWord = -1; return; }
     if (wIdx >= 0 && wIdx !== sfx.current.lastWord) {
       sfx.current.lastWord = wIdx;
-      try { const a = new Audio(sfxUrl("hit2.mp3")); a.volume = 0.5; a.play().catch(() => {}); } catch {}
+      try { const a = new Audio(sfxUrl("hit.wav")); a.volume = 0.5; a.play().catch(() => {}); } catch {}
     }
   }, [hook, inWindow, wIdx]);
 
   if (!hook || !inWindow) return null;
 
-  const w = wIdx >= 0 ? hook.words[wIdx] : (currentTime >= hook.end ? null : hook.words[0]);
+  // آخر كلمة تبقى ظاهرة خلال ذيل الـfade (currentTime >= hook.end) فتنتهي الكلمات
+  // مع نهاية الشاشة/الهوك بدل أن تختفي قبلها بـ FADE ثانية.
+  const w = wIdx >= 0 ? hook.words[wIdx] : (currentTime >= hook.end ? hook.words[hook.words.length - 1] : hook.words[0]);
 
   // ف١٢: شفافية الشاشة السوداء 60% (ذروة 0.60)، fade-in ثم fade-out.
   const fadeIn = Math.min(1, Math.max(0, currentTime - hook.start) / FADE);

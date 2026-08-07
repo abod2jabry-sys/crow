@@ -6,7 +6,9 @@
 //   action="download" : يبني نسخة عالية الجودة من segments الحالية ويرجّعها.
 // الحالة المحفوظة (reframe_<clipId>.json) = مصدر الحقيقة لزر «المحرر»/التحميل.
 
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { NextResponse } from "next/server";
+import { serverError } from "@/lib/api-error";
 import { readFile, writeFile } from "fs/promises";
 import { existsSync } from "fs";
 import { join, basename } from "path";
@@ -16,7 +18,7 @@ import { withProjectLock } from "@/lib/project-lock";
 export const dynamic = "force-dynamic";
 export const maxDuration = 600;
 
-const podcastDir = (id) => join(process.cwd(), "projects", "podcasts", String(id));
+const podcastDir = (id) => join(PROJECTS_ROOT, "podcasts", String(id));
 
 async function loadClip(pdir, clipId) {
   const clips = JSON.parse(await readFile(join(pdir, "clips.json"), "utf-8"));
@@ -84,6 +86,6 @@ export async function POST(request) {
     });
   } catch (err) {
     console.error("[podcast reframe]", err);
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return serverError("podcast/reframe", err);
   }
 }

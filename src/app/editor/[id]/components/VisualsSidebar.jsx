@@ -1,8 +1,11 @@
 "use client";
 import { memo, useState, useEffect, useRef } from "react";
-import { formatTime } from "./helpers";
+import { useEditorLang } from "@/lib/editor-i18n";
+import { notify } from "@/lib/notify";
+import { formatTime, hideDragImage, setDragDuration } from "./helpers";
 
 function VisualsSidebar({ project, setProject, projectId, effectiveOriginalTime, generatingBroll, regenerating, setRegenerating, seekTo, toast, setPreviewVideoUrl, handleSaveAndRebuild }) {
+  const { t: tI18n } = useEditorLang();
   const [addingBroll, setAddingBroll] = useState(null);
   const [replacingBroll, setReplacingBroll] = useState(null);
   const [brollSearchInput, setBrollSearchInput] = useState("");
@@ -21,6 +24,38 @@ function VisualsSidebar({ project, setProject, projectId, effectiveOriginalTime,
   // م٧: تبويب المصدر — ستوك (Pexels) vs المتصفح (Wikipedia/Commons حالياً).
   const [unifiedSource, setUnifiedSource] = useState("all"); // all | stock | browser
   const isStockSource = (s) => (s || "").startsWith("pexels");
+
+  // ── مقاس بطاقات الميديا (تكبير/تصغير) ──
+  // المستخدم يتحكم بحجم المصغّرات من (− +)؛ القيمة بالبكسل تُمرَّر كمتغيّر CSS
+  // للشبكة وتُحفظ محلياً فتبقى بين الجلسات.
+  const CARD_MIN = 56, CARD_MAX = 150, CARD_STEP = 14;
+  // القراءة من التخزين المحلي داخل مُهيّئ useState (lazy init) بدل useEffect —
+  // فلا يحصل رندر أول بمقاس خاطئ ثم رندر ثانٍ يصحّحه.
+  const [cardSize, setCardSize] = useState(() => {
+    if (typeof window === "undefined") return 78;
+    const v = parseInt(window.localStorage.getItem("ve_media_card") || "", 10);
+    return Number.isFinite(v) && v >= 56 && v <= 150 ? v : 78;
+  });
+  const bumpCard = (delta) => {
+    setCardSize((prev) => {
+      const next = Math.max(CARD_MIN, Math.min(CARD_MAX, prev + delta));
+      try { localStorage.setItem("ve_media_card", String(next)); } catch {}
+      return next;
+    });
+  };
+  const gridVars = { "--media-card": `${cardSize}px` };
+  const zoomBtn = {
+    width: 20, height: 20, lineHeight: "18px", textAlign: "center", padding: 0,
+    fontSize: 13, fontWeight: 700, cursor: "pointer", borderRadius: 5,
+    background: "rgba(255,255,255,0.06)", color: "var(--text-secondary)",
+    border: "1px solid var(--border)",
+  };
+  const zoomControls = (
+    <div style={{ display: "flex", alignItems: "center", gap: 3 }} title="حجم اللقطات">
+      <button style={zoomBtn} onClick={() => bumpCard(-CARD_STEP)} disabled={cardSize <= CARD_MIN}>−</button>
+      <button style={zoomBtn} onClick={() => bumpCard(CARD_STEP)} disabled={cardSize >= CARD_MAX}>＋</button>
+    </div>
+  );
 
 
   // === Idea shelf — staging area for clips before placing them ===
@@ -183,10 +218,22 @@ function VisualsSidebar({ project, setProject, projectId, effectiveOriginalTime,
   // تُعرض فوق المعرض في قسم ميديا موحّد غير قابل للطي. الشيلف (لقطات غير
   // مضافة) يبقى تحت كصف صغير قابل للسحب.
   const motionCodes = project?.motionCodes || [];
+  // الموشن **لا يُعرض هنا** — مكانه تبويب «موشن» وحده. لوحة الميديا للقطات
+  // الحقيقية فقط (بي رول/سبلت)، فما تنحشر ببطاقات 🎬 ما فيها لقطة تُشاف.
   const timelineClips = motionCodes
     .map((mc, idx) => ({ mc, idx }))
-    .filter(({ mc }) => mc && (mc.filename || mc.type === "motion"));
+    .filter(({ mc }) => mc && mc.filename && mc.type !== "motion");
   const fileUrl = (mc) => `/api/video?id=${projectId}&type=file&filename=${encodeURIComponent(mc.filename)}`;
+  // ‎#t=0.1‎ يجبر المتصفح يفكّ إطاراً فعلياً ويعرضه كمصغّرة. بدونه الفيديو
+  // يطلع مربعاً أسود (خصوصاً السبلت) فما يبين للمستخدم إلا الشارة النصية.
+  const posterUrl = (mc) => `${fileUrl(mc)}#t=0.1`;
+  // وصف مختصر يقول «اللقطة عن ايش» تحت المصغّرة.
+  const clipDesc = (mc) =>
+    (mc.motionDescription || mc.description || mc.brollKeywords || "")
+      .toString()
+      .replace(/\s*-\w+/g, "")   // كلمات الاستبعاد (‎-woman -kid‎) مو وصفاً للمستخدم
+      .trim()
+      .slice(0, 60);
   const isImgName = (fn) => /\.(jpg|jpeg|png|webp|gif|avif)$/i.test(fn || "");
   const clipStartTime = (mc) => mc.customStartTime ?? mc.originalStartTime ?? 0;
   const clipTypeLabel = (t) => (t === "split" ? "سبلت" : t === "motion" ? "موشن" : "بي رول");
@@ -214,7 +261,7 @@ function VisualsSidebar({ project, setProject, projectId, effectiveOriginalTime,
           button AND a "shelf" button so the user can collect ideas without
           committing to placement. */}
       <details className="sidebar-accordion acc-indigo" open>
-        <summary>🔍 بحث لقطات + صور (Pexels · Wikipedia)</summary>
+        <summary>{tI18n.sections.searchClips}</summary>
         <div className="accordion-content" style={{ marginTop: "8px", background: "rgba(99,102,241,0.02)", borderRadius: "8px" }}>
             <div style={{ fontSize: "10px", color: "var(--text-tertiary)", marginBottom: "6px", textAlign: "center" }}>
               مفاهيم عامة (قهوة، طبيعة) أو أسماء معروفة (Steve Jobs، iPhone، كلود)
@@ -237,50 +284,38 @@ function VisualsSidebar({ project, setProject, projectId, effectiveOriginalTime,
                 {unifiedLoading ? "⏳" : "🔍"}
               </button>
             </div>
-            {/* م٧: تبويبات المصدر — ستوك (Pexels) vs المتصفح (Wikipedia/Commons) */}
-            <div style={{ display: "flex", gap: "4px", marginBottom: "6px" }}>
-              {[
-                { id: "all", label: "كل المصادر" },
-                { id: "stock", label: "🟦 ستوك" },
-                { id: "browser", label: "🌐 المتصفح" },
-              ].map((s) => (
-                <button
-                  key={s.id}
-                  onClick={() => setUnifiedSource(s.id)}
-                  style={{
-                    flex: 1, padding: "4px 8px", fontSize: "10px", fontWeight: 700,
-                    background: unifiedSource === s.id ? "var(--accent)" : "rgba(255,255,255,0.05)",
-                    color: unifiedSource === s.id ? "#000" : "var(--text-secondary)",
-                    border: "1px solid var(--border)", borderRadius: "8px",
-                    cursor: "pointer",
-                  }}
-                >{s.label}</button>
-              ))}
-            </div>
-            {/* Filter chips — type (video/image) */}
-            <div style={{ display: "flex", gap: "4px", marginBottom: "8px" }}>
-              {[
-                { id: "all", label: "الكل" },
-                { id: "video", label: "🎬 فيديو" },
-                { id: "image", label: "🖼️ صور" },
-              ].map((f) => (
-                <button
-                  key={f.id}
-                  onClick={() => setUnifiedFilter(f.id)}
-                  style={{
-                    padding: "3px 8px", fontSize: "10px",
-                    background: unifiedFilter === f.id ? "var(--accent)" : "rgba(255,255,255,0.05)",
-                    color: unifiedFilter === f.id ? "#000" : "var(--text-secondary)",
-                    border: "1px solid var(--border)", borderRadius: "12px",
-                    cursor: "pointer",
-                  }}
-                >{f.label}</button>
-              ))}
+            {/* الخيارات كقوائم منسدلة بدل صفّين من الأزرار — أوفر للمساحة
+                (اللوحة ضيّقة) وتُظهر الخيار المختار مكتوباً بدل تخمينه من اللون. */}
+            <div style={{ display: "flex", gap: "6px", marginBottom: "8px" }}>
+              <label style={{ flex: 1, display: "block" }}>
+                <span style={{ display: "block", fontSize: "9px", color: "var(--text-tertiary)", marginBottom: "2px" }}>المصدر</span>
+                <select
+                  className="media-select"
+                  value={unifiedSource}
+                  onChange={(e) => setUnifiedSource(e.target.value)}
+                >
+                  <option value="all">{tI18n.options.allSources}</option>
+                  <option value="stock">{tI18n.options.stock}</option>
+                  <option value="browser">{tI18n.options.web}</option>
+                </select>
+              </label>
+              <label style={{ flex: 1, display: "block" }}>
+                <span style={{ display: "block", fontSize: "9px", color: "var(--text-tertiary)", marginBottom: "2px" }}>النوع</span>
+                <select
+                  className="media-select"
+                  value={unifiedFilter}
+                  onChange={(e) => setUnifiedFilter(e.target.value)}
+                >
+                  <option value="all">{tI18n.options.all}</option>
+                  <option value="video">{tI18n.options.video}</option>
+                  <option value="image">{tI18n.options.images}</option>
+                </select>
+              </label>
             </div>
 
             {unifiedResults.length > 0 && (
               <>
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "6px", maxHeight: "320px", overflowY: "auto", paddingBottom: "4px" }}>
+                <div className="media-grid" style={{ ...gridVars, maxHeight: "320px", overflowY: "auto", paddingBottom: "4px" }}>
                   {unifiedResults
                     .filter((it) => unifiedFilter === "all" || it.kind === unifiedFilter)
                     .filter((it) => unifiedSource === "all" || (unifiedSource === "stock" ? isStockSource(it.source) : !isStockSource(it.source)))
@@ -288,9 +323,9 @@ function VisualsSidebar({ project, setProject, projectId, effectiveOriginalTime,
                       <div key={item.id}
                         style={{ borderRadius: "6px", overflow: "hidden", border: "1px solid var(--border)", position: "relative", background: "#000" }}
                         draggable
-                        onDragStart={(e) => e.dataTransfer.setData("text/plain", JSON.stringify({ type: "stock-video", url: item.url, duration: item.duration || 2.5 }))}
+                        onDragStart={(e) => { hideDragImage(e); setDragDuration(e, item.duration || 2.5); e.dataTransfer.setData("text/plain", JSON.stringify({ type: "stock-video", url: item.url, duration: item.duration || 2.5 })); }}
                         title={`${item.title}\n${item.attribution}`}>
-                        <img src={item.thumbnail || item.url} style={{ width: "100%", height: "80px", objectFit: "cover", display: "block" }} alt={item.title} />
+                        <div className="media-thumb"><img src={item.thumbnail || item.url} alt={item.title} /></div>
                         <div style={{ position: "absolute", top: "2px", right: "2px", background: "rgba(0,0,0,0.75)", color: "#fff", fontSize: "8px", padding: "1px 4px", borderRadius: "3px" }}>
                           {item.kind === "video" ? "🎬" : "🖼️"} {item.source.replace("pexels-", "p-").replace("wikipedia-", "wiki-")}
                         </div>
@@ -347,45 +382,58 @@ function VisualsSidebar({ project, setProject, projectId, effectiveOriginalTime,
 
         {/* ── على التايم لاين ── المقاطع/الموشن المضافة فعلاً */}
         <div style={{ marginBottom: "12px" }}>
-          <div style={{ fontSize: "10px", fontWeight: 700, color: "var(--text-secondary)", marginBottom: "6px" }}>
-            على التايم لاين ({timelineClips.length})
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px" }}>
+            <span style={{ fontSize: "10px", fontWeight: 700, color: "var(--text-secondary)" }}>
+              على التايم لاين ({timelineClips.length})
+            </span>
+            {zoomControls}
           </div>
           {timelineClips.length === 0 ? (
             <p style={{ fontSize: "10px", color: "var(--text-tertiary)", margin: "0 0 4px", textAlign: "center" }}>
               ما فيه لقطات مضافة بعد — اسحب من المعرض تحت أو ابحث فوق
             </p>
           ) : (
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "5px", maxHeight: "200px", overflowY: "auto" }}>
-              {timelineClips.map(({ mc, idx }) => (
+            <div className="media-grid" style={{ ...gridVars, maxHeight: "260px", overflowY: "auto" }}>
+              {timelineClips.map(({ mc, idx }) => {
+                const desc = clipDesc(mc);
+                return (
                 <div
                   key={`tl-${idx}`}
                   onClick={() => seekTo && seekTo(clipStartTime(mc))}
-                  title={`${clipTypeLabel(mc.type)} — اضغط للانتقال لموضعها`}
+                  title={`${clipTypeLabel(mc.type)}${desc ? ` — ${desc}` : ""}\nاضغط للانتقال لموضعها`}
                   style={{
                     borderRadius: "6px", overflow: "hidden", position: "relative",
                     background: "#000", cursor: "pointer",
                     border: `1px solid ${clipTypeColor(mc.type)}55`,
                   }}
                 >
-                  {mc.type === "motion" ? (
-                    <div style={{ width: "100%", height: "70px", display: "flex", alignItems: "center", justifyContent: "center", background: "linear-gradient(135deg,#0f2c22,#134e3a)", fontSize: "22px" }}>🎬</div>
-                  ) : isImgName(mc.filename) ? (
-                    <img src={fileUrl(mc)} alt={clipTypeLabel(mc.type)} style={{ width: "100%", height: "70px", objectFit: "cover", display: "block" }} />
-                  ) : (
-                    <video src={fileUrl(mc)} muted preload="metadata" style={{ width: "100%", height: "70px", objectFit: "cover", display: "block" }} />
-                  )}
+                  <div className="media-thumb">
+                    {isImgName(mc.filename) ? (
+                      <img src={fileUrl(mc)} alt={clipTypeLabel(mc.type)} />
+                    ) : (
+                      <video src={posterUrl(mc)} muted playsInline preload="metadata" />
+                    )}
+                  </div>
                   <div style={{ position: "absolute", top: 2, right: 2, background: "rgba(0,0,0,0.8)", color: clipTypeColor(mc.type), fontSize: 8, padding: "1px 5px", borderRadius: 3, fontWeight: 800 }}>
                     {clipTypeLabel(mc.type)}
                   </div>
-                  {mc.type !== "motion" && (
-                    <button
-                      onClick={(e) => { e.stopPropagation(); removeTimelineClip(idx); }}
-                      title="حذف من التايم لاين"
-                      style={{ position: "absolute", bottom: 2, left: 2, fontSize: "9px", padding: "1px 6px", background: "rgba(231,76,60,0.85)", color: "#fff", border: "none", borderRadius: "3px", cursor: "pointer", fontWeight: 700 }}
-                    >✕</button>
+                  <button
+                    onClick={(e) => { e.stopPropagation(); removeTimelineClip(idx); }}
+                    title="حذف من التايم لاين"
+                    style={{ position: "absolute", top: 2, left: 2, fontSize: "9px", padding: "1px 6px", background: "rgba(231,76,60,0.85)", color: "#fff", border: "none", borderRadius: "3px", cursor: "pointer", fontWeight: 700 }}
+                  >✕</button>
+                  {/* «اللقطة عن ايش» — السبلت خصوصاً كان يبين شارة بلا أي دلالة. */}
+                  {desc && (
+                    <div style={{
+                      position: "absolute", bottom: 0, left: 0, right: 0,
+                      background: "linear-gradient(transparent, rgba(0,0,0,0.88))",
+                      color: "#e5e7eb", fontSize: 9, lineHeight: 1.3, padding: "8px 4px 3px",
+                      whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
+                    }}>{desc}</div>
                   )}
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -472,7 +520,8 @@ function VisualsSidebar({ project, setProject, projectId, effectiveOriginalTime,
                   e.currentTarget.style.outline = "none";
                   await uploadToGallery(Array.from(e.dataTransfer?.files || []));
                 }}
-                style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "5px", maxHeight: "260px", overflowY: "auto", borderRadius: "6px", outlineOffset: "2px", transition: "outline 0.15s" }}>
+                className="media-grid"
+                style={{ ...gridVars, maxHeight: "260px", overflowY: "auto", borderRadius: "6px", outlineOffset: "2px", transition: "outline 0.15s" }}>
                 {shelf.map((item) => (
                   <div
                     key={item.url}
@@ -483,15 +532,29 @@ function VisualsSidebar({ project, setProject, projectId, effectiveOriginalTime,
                       cursor: "zoom-in",
                     }}
                     draggable
-                    onDragStart={(e) => e.dataTransfer.setData("text/plain", JSON.stringify({ type: "stock-video", url: item.url, duration: item.duration || 2.5 }))}
+                    onDragStart={(e) => { hideDragImage(e); setDragDuration(e, item.duration || 2.5); e.dataTransfer.setData("text/plain", JSON.stringify({ type: "stock-video", url: item.url, duration: item.duration || 2.5 })); }}
                     onClick={() => setLightbox(item)}
                     title={`${item.title || ""} — اضغط للمعاينة`}
                   >
-                    <img src={item.thumbnail || item.url} style={{ width: "100%", height: "75px", objectFit: "cover", display: "block" }} alt={item.title} />
+                    <div className="media-thumb"><img src={item.thumbnail || item.url} alt={item.title} /></div>
                     {item.source === "upload" && (
                       <div style={{ position: "absolute", top: 2, right: 2, background: "rgba(0,0,0,0.75)", color: "#fbbf24", fontSize: 8, padding: "1px 4px", borderRadius: 3, fontWeight: 700 }}>
                         ⬆ خاص
                       </div>
+                    )}
+                    {/* لقطة اقترحها الـAI للحظة معيّنة من الفيديو — نعرض اللحظة
+                        حتى يعرف المستخدم وين مكانها المقصود قبل ما يسحبها. */}
+                    {item.aiSuggested && (
+                      <>
+                        <div style={{ position: "absolute", top: 2, right: 2, background: "rgba(0,0,0,0.8)", color: "#cbd5e1", fontSize: 8, padding: "1px 4px", borderRadius: 3, fontWeight: 700 }}>
+                          ✨ مقترحة
+                        </div>
+                        <div
+                          onClick={(e) => { e.stopPropagation(); seekTo && seekTo(item.momentSec || 0, { isOutputTime: true }); }}
+                          title={item.momentText || "انتقل للحظة"}
+                          style={{ position: "absolute", bottom: 26, left: 2, background: "rgba(0,0,0,0.8)", color: "#e5e7eb", fontSize: 8, padding: "1px 5px", borderRadius: 3, fontWeight: 700, cursor: "pointer" }}
+                        >⏱ {formatTime(item.momentSec || 0)}</div>
+                      </>
                     )}
                     {item.kind === "video" && (
                       <div style={{ position: "absolute", top: 2, left: 2, background: "rgba(0,0,0,0.75)", color: "#fff", fontSize: 8, padding: "1px 4px", borderRadius: 3 }}>
@@ -575,7 +638,7 @@ function VisualsSidebar({ project, setProject, projectId, effectiveOriginalTime,
       
       {/* Regenerate visual ideas — with source picker */}
       <details className="sidebar-accordion acc-red" open>
-        <summary>🔄 إعادة توليد الأفكار البصرية</summary>
+        <summary>{tI18n.sections.regenerate}</summary>
         <div className="accordion-content">
           <p style={{ fontSize: "10px", color: "var(--text-tertiary)", marginBottom: "8px" }}>
             اختر المصادر اللي يستعملها الـ AI. عند تشغيل الكل:
@@ -613,7 +676,7 @@ function VisualsSidebar({ project, setProject, projectId, effectiveOriginalTime,
                 ? "كل اللقطات الموجودة (حتى اليدوية) رح تنحذف."
                 : "اللقطات المرفوعة يدوياً محفوظة، الـ AI القديم بس يتبدل.";
               if (!picks) { toast.error("اختر مصدر واحد على الأقل"); return; }
-              if (!confirm(`إعادة توزيع الأفكار باستخدام: ${picks}؟\n${wipeNote}`)) return;
+              if (!(await notify.confirm({ title: `إعادة توزيع الأفكار باستخدام: ${picks}؟`, message: wipeNote, confirmText: "وزّع من جديد", danger: regenSources.wipeAll }))) return;
               setRegenerating(true);
               try {
                 const res = await fetch("/api/project/regenerate-with-options", {
@@ -665,7 +728,7 @@ function VisualsSidebar({ project, setProject, projectId, effectiveOriginalTime,
                 <div key={idx} onClick={() => { if (segInfo) seekTo(segInfo.start); }}
                   style={{ borderRadius: "8px", border: `1px solid ${m.type === 'broll' ? 'rgba(46,204,113,0.3)' : m.type === 'split' ? 'rgba(155,89,182,0.3)' : 'rgba(52,152,219,0.3)'}`, background: m.type === 'broll' ? 'rgba(46,204,113,0.05)' : m.type === 'split' ? 'rgba(155,89,182,0.05)' : 'rgba(52,152,219,0.05)', overflow: "hidden", cursor: "pointer", transition: "border-color 0.15s" }}
                   draggable={(m.type === 'broll' || m.type === 'split') && !!m.filename}
-                  onDragStart={(e) => { if (m.filename) e.dataTransfer.setData("text/plain", JSON.stringify({motionIndex: idx, filename: m.filename, type: "sidebar-broll"})); }}>
+                  onDragStart={(e) => { hideDragImage(e); setDragDuration(e, m.customDuration || 2); if (m.filename) e.dataTransfer.setData("text/plain", JSON.stringify({motionIndex: idx, filename: m.filename, type: "sidebar-broll"})); }}>
                   {/* Thumbnail */}
                   {((m.type === 'broll' || m.type === 'split') && m.filename) ? (
                     (() => {
@@ -698,7 +761,7 @@ function VisualsSidebar({ project, setProject, projectId, effectiveOriginalTime,
             return (
               <div key={idx} className={`motion-card motion-type-${m.type}`}
                 draggable={(m.type === 'broll' || m.type === 'split') && !!m.filename}
-                onDragStart={(e) => { if (m.filename) e.dataTransfer.setData("text/plain", JSON.stringify({motionIndex: idx, filename: m.filename, type: "sidebar-broll"})); }}
+                onDragStart={(e) => { hideDragImage(e); setDragDuration(e, m.customDuration || 2); if (m.filename) e.dataTransfer.setData("text/plain", JSON.stringify({motionIndex: idx, filename: m.filename, type: "sidebar-broll"})); }}
                 style={m.type === 'broll' && m.filename ? {cursor: "grab"} : {}}>
                 <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "6px" }}>
                   <span style={{ fontWeight: 800, fontSize: "13px", color: m.type === 'broll' ? '#2ecc71' : m.type === 'split' ? '#9b59b6' : '#3498db' }}>{m.type === 'broll' ? '🎥 بي-رول' : m.type === 'split' ? '🔀 سبلت' : '✨ موشن'}</span>
@@ -728,22 +791,63 @@ function VisualsSidebar({ project, setProject, projectId, effectiveOriginalTime,
   );
 }
 
+// حارس الضغط المزدوج لتوليد لقطة بالـAI.
+//
+// ليه ref مو state: كل ضغطة تكلّف ≈$0.15 نقداً. لو اعتمدنا على state فقط،
+// ضغطتان سريعتان تقرآن نفس القيمة القديمة (React يجمّع التحديثات) فتنطلق
+// عمليتان ويُدفع مرتين على نفس اللقطة. الـref يتحدّث **فوراً ومتزامناً**.
+//
+// والأهم: نُعلّم «مشغول» **قبل** فتح نافذة التأكيد لا بعدها — وإلا الضغطة
+// الثانية تمر أثناء ما المستخدم يقرأ السؤال.
+function useAiBrollGuard({ projectId, idx, toast, refreshProject }) {
+  const busyRef = useRef(false);
+  const [busy, setBusy] = useState(false);
+
+  const generate = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    try {
+      const ok = await notify.confirm({
+        title: "توليد لقطة بالذكاء الاصطناعي؟",
+        message: "تكلفتها ≈ $0.15 وتاخذ دقيقة إلى دقيقتين.",
+        confirmText: "ولّد",
+      });
+      if (!ok) return;
+      toast.info("⏳ جاري التوليد... ممكن ياخذ دقيقة إلى دقيقتين");
+      const res = await fetch("/api/project/generate-broll", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ projectId, motionIndex: idx }),
+      });
+      const data = await res.json();
+      if (data.error) { toast.error(data.error); return; }
+      toast.success("تم توليد اللقطة!");
+      refreshProject();
+    } catch (e) {
+      toast.error("تعذّر توليد اللقطة. جرّب مرة ثانية.");
+      console.error("[visuals] generate-broll failed:", e);
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  };
+
+  return { busy, generate };
+}
+
 function BrollGeneratePanel({ idx, projectId, generatingBroll, toast, refreshProject }) {
+  const ai = useAiBrollGuard({ projectId, idx, toast, refreshProject });
   return (
     <div style={{ padding: "16px", background: "rgba(155,89,182,0.1)", borderRadius: "6px", border: "1px dashed rgba(155,89,182,0.3)", textAlign: "center", marginBottom: "8px" }}>
       <p style={{ fontSize: "12px", color: "#9b59b6", margin: "0 0 8px" }}>
         {generatingBroll.has(idx) ? "⏳ جاري توليد اللقطة بالذكاء الاصطناعي..." : "📹 لقطة تحتاج توليد أو رفع"}
       </p>
       <div style={{ display: "flex", gap: "6px" }}>
-        <button className="btn btn-sm" style={{ flex: 1, fontSize: "11px", background: "#9b59b6", color: "#fff" }} onClick={async () => {
-          if (!confirm("توليد لقطة بـ AI (~$0.15)؟")) return;
-          toast.info("⏳ جاري التوليد...");
-          try {
-            const res = await fetch("/api/project/generate-broll", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({projectId, motionIndex: idx}) });
-            const data = await res.json(); if (data.error) { toast.error(data.error); return; }
-            toast.success("تم توليد اللقطة!"); refreshProject();
-          } catch(e) { toast.error(e.message); }
-        }}>🤖 توليد AI</button>
+        <button className="btn btn-sm" style={{ flex: 1, fontSize: "11px", background: "#9b59b6", color: "#fff", opacity: ai.busy ? 0.6 : 1 }}
+          disabled={ai.busy} onClick={ai.generate}>
+          {ai.busy ? "⏳ جاري التوليد…" : "🤖 توليد AI"}
+        </button>
         <label className="btn btn-sm btn-secondary" style={{ flex: 1, fontSize: "11px", cursor: "pointer", textAlign: "center" }}>
           📁 رفع من الجهاز
           <input type="file" accept="video/*" style={{display:"none"}} onChange={async (e) => {
@@ -762,6 +866,7 @@ function BrollGeneratePanel({ idx, projectId, generatingBroll, toast, refreshPro
 }
 
 function BrollFilePanel({ idx, m, projectId, project, replacingBroll, setReplacingBroll, brollSearchInput, setBrollSearchInput, seekTo, toast, refreshProject, setProject }) {
+  const ai = useAiBrollGuard({ projectId, idx, toast, refreshProject });
   return (
     <div style={{ marginBottom: "8px" }}>
       {(() => {
@@ -779,15 +884,10 @@ function BrollFilePanel({ idx, m, projectId, project, replacingBroll, setReplaci
         <button className="btn btn-sm btn-secondary" onClick={() => { const seg = project?.segmentData?.segments?.[m.segmentIndex]; if (seg) seekTo(seg.start); }} title="معاينة في المشغل">👁️ معاينة</button>
         <button className="btn btn-sm" style={{ background: "#2ecc71", color: "#000", flex: 1, fontSize: "10px" }} onClick={() => toast.success("✅ تم قبول اللقطة!")}>✔️ قبول</button>
         <button className="btn btn-sm btn-secondary" style={{ flex: 1, fontSize: "10px" }} onClick={() => { setReplacingBroll(idx); setBrollSearchInput(m.brollKeywords || ""); }}>🔍 بحث</button>
-        <button className="btn btn-sm" style={{ flex: 1, fontSize: "10px", background: "rgba(155,89,182,0.2)", color: "#9b59b6", border: "none" }} onClick={async () => {
-          if (!confirm("توليد لقطة بالذكاء الاصطناعي (~$0.15)؟")) return;
-          toast.info("⏳ جاري التوليد... ممكن ياخذ 1-2 دقيقة");
-          try {
-            const res = await fetch("/api/project/generate-broll", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({projectId, motionIndex: idx}) });
-            const data = await res.json(); if (data.error) { toast.error(data.error); return; }
-            toast.success("تم توليد اللقطة!"); refreshProject();
-          } catch(e) { toast.error(e.message); }
-        }}>🤖 AI</button>
+        <button className="btn btn-sm" style={{ flex: 1, fontSize: "10px", background: "rgba(155,89,182,0.2)", color: "#9b59b6", border: "none", opacity: ai.busy ? 0.6 : 1 }}
+          disabled={ai.busy} onClick={ai.generate}>
+          {ai.busy ? "⏳" : "🤖 AI"}
+        </button>
         <label className="btn btn-sm" style={{ flex: 1, fontSize: "10px", background: "rgba(52,152,219,0.2)", color: "#3498db", border: "none", cursor: "pointer", textAlign: "center" }}>
           📁 رفع
           <input type="file" accept="video/*" style={{display:"none"}} onChange={async (e) => {

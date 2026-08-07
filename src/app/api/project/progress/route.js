@@ -1,4 +1,6 @@
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { NextResponse } from "next/server";
+import { serverError } from "@/lib/api-error";
 import { readFile } from "fs/promises";
 import { join } from "path";
 import { existsSync } from "fs";
@@ -14,7 +16,7 @@ export async function GET(request) {
       return NextResponse.json({ error: "projectId مطلوب" }, { status: 400 });
     }
 
-    const projectDir = join(process.cwd(), "projects", projectId);
+    const projectDir = join(PROJECTS_ROOT, projectId);
     const progressPath = join(projectDir, "progress.json");
 
     if (!existsSync(progressPath)) {
@@ -24,6 +26,6 @@ export async function GET(request) {
     const data = JSON.parse(await readFile(progressPath, "utf-8"));
     return NextResponse.json(data);
   } catch (err) {
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return serverError("project/progress", err);
   }
 }

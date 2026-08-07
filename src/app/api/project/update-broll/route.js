@@ -1,4 +1,6 @@
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { NextResponse } from "next/server";
+import { serverError } from "@/lib/api-error";
 import { writeFile, readFile, rename } from "fs/promises";
 import { withProjectLock } from "@/lib/project-lock";
 import { join } from "path";
@@ -23,7 +25,7 @@ export async function POST(request) {
       return NextResponse.json({ error: "projectId مطلوب" }, { status: 400 });
     }
 
-    const projectDir = join(process.cwd(), "projects", projectId);
+    const projectDir = join(PROJECTS_ROOT, projectId);
     const motionPath = join(projectDir, "motion_codes.json");
 
     if (!existsSync(motionPath)) {
@@ -129,6 +131,6 @@ export async function POST(request) {
     });
     }); // نهاية withProjectLock
   } catch (err) {
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return serverError("project/update-broll", err);
   }
 }

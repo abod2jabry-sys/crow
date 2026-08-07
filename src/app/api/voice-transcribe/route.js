@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { serverError } from "@/lib/api-error";
 import { writeFile, unlink } from "fs/promises";
 import { join } from "path";
 import { tmpdir } from "os";
@@ -49,6 +50,6 @@ export async function POST(req) {
     return NextResponse.json({ text });
   } catch (err) {
     console.error("[voice-transcribe] Error:", err);
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return serverError("voice-transcribe", err);
   }
 }

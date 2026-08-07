@@ -6,7 +6,9 @@
 // fonts.json schema:
 //   [{ id: "custom-...", name: "MyFont", filename: "saved.ttf" }]
 
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { NextResponse } from "next/server";
+import { denyIfNotOwner } from "@/lib/ownership";
 import { readFile, writeFile, rename, mkdir } from "fs/promises";
 import { join } from "path";
 import { existsSync } from "fs";
@@ -31,6 +33,9 @@ export async function POST(request) {
     if (!projectId || !file) {
       return NextResponse.json({ error: "projectId و file مطلوبين" }, { status: 400 });
     }
+    // multipart لا تمرّ ببوابة الملكية بالـmiddleware (تقرأ JSON فقط) — نفحص هنا.
+    const denied = await denyIfNotOwner(NextResponse, request, String(projectId));
+    if (denied) return denied;
 
     const origName = file.name || "custom-font";
     const ext = (origName.split(".").pop() || "").toLowerCase();
@@ -40,7 +45,7 @@ export async function POST(request) {
       }, { status: 400 });
     }
 
-    const projectDir = join(process.cwd(), "projects", projectId);
+    const projectDir = join(PROJECTS_ROOT, projectId);
     if (!existsSync(projectDir)) {
       return NextResponse.json({ error: "المشروع غير موجود" }, { status: 404 });
     }
@@ -89,7 +94,7 @@ export async function DELETE(request) {
     if (!projectId || !fontId) {
       return NextResponse.json({ error: "id و fontId مطلوبين" }, { status: 400 });
     }
-    const projectDir = join(process.cwd(), "projects", projectId);
+    const projectDir = join(PROJECTS_ROOT, projectId);
     const fontsPath = join(projectDir, "fonts.json");
     let fonts = [];
     try { fonts = JSON.parse(await readFile(fontsPath, "utf-8")); } catch {}

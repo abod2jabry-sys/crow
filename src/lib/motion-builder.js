@@ -73,16 +73,25 @@ function subImageHeadlineZoom(html, cfg) {
   const words = cfg.words || [];
   const hl = cfg.highlight_idx ?? -1;
   const spans = words.map((w, i) => `          <span class="ih-word${i === hl ? " ih-word-hl" : ""}">${w}</span>`).join("\n");
-  return html.replace(/(<div class="ih-text">)[\s\S]*?(<\/div>)/, (m, p1, p2) => `${p1}\n${spans}\n        ${p2}`);
+  // نستبدل كتلة .ih-text كاملة (تحتوي .ih-highlight ثم الكلمات). نمطّ على
+  // إغلاقين </div>: الأول للهايلايت والثاني لإغلاق .ih-text — وإلا يتوقّف
+  // الـregex عند الهايلايت ويخلّف الكلمات الأصلية كنص أسود صغير خارج الحاوية.
+  const block = `<div class="ih-text">\n          <div class="ih-highlight"></div>\n${spans}\n        </div>`;
+  return html.replace(/<div class="ih-text">[\s\S]*?<\/div>[\s\S]*?<\/div>/, () => block);
 }
 
 function subArrowTrail(html, cfg) {
   html = html.replace(/(<div class="at-image">\s*<img[^>]*?)src="[^"]*"/, (m, p1) => `${p1}src="${cfg.image}"`);
-  const words = cfg.words || [];
-  if (words.length < 1 || words.length > 4) throw new Error("arrow-trail requires 1-4 words");
+  // arrow-trail = **٣ نقاط بالضبط** (لا أقل لا أكثر). كل نقطة تسمية من **كلمة أو
+  // كلمتين**، والكلمتان تُعرضان **تحت بعض** (كل كلمة سطر). نأخذ cfg.points (مصفوفة
+  // تسميات) أو cfg.words (توافق خلفي: كل عنصر تسمية قد تكون كلمتين بمسافة).
+  let labels = (cfg.points || cfg.words || []).map((l) => String(l).trim()).filter(Boolean);
+  labels = labels.slice(0, 3);
+  while (labels.length < 3) labels.push(labels[labels.length - 1] || "•"); // اضمن ٣
   for (let i = 0; i < 3; i++) {
-    const text = i < words.length ? words[i] : "";
-    html = html.replace(new RegExp(`(<div class="at-pt at-pt-${i + 1}">)[^<]*(</div>)`), (m, p1, p2) => `${p1}${text}${p2}`);
+    const parts = labels[i].split(/\s+/).filter(Boolean).slice(0, 2); // كلمة أو كلمتين
+    const inner = parts.map((w) => `<span class="at-pt-line">${w}</span>`).join("");
+    html = html.replace(new RegExp(`(<div class="at-pt at-pt-${i + 1}">)[\\s\\S]*?(</div>)`), (m, p1, p2) => `${p1}${inner}${p2}`);
   }
   return html;
 }
@@ -117,6 +126,113 @@ function subCirclePop(html, cfg) {
   return html.replace(/(<div id="cp-headline"[^>]*>)([\s\S]*?)(<\/div>)/, (m, p1, _p2, p3) => `${p1}\n      ${headline}\n    ${p3}`);
 }
 
+// gold-price — أوفرلي نصّي بحت فوق المتحدث ("نزل سعر الذهب إلى النصف").
+// النص يُمثَّل كمصفوفة words مسطّحة (نفس عقد edit-motion-text) ونعيد بناء
+// التخطيط تلقائياً: ≤3 كلمات سطر واحد، >3 سطرين متوازنين؛ والكلمة المميّزة
+// (highlight_idx، الافتراضي آخر كلمة) تأخذ اللون الأحمر (.gp-hl).
+function subGoldPrice(html, cfg) {
+  let words;
+  if (Array.isArray(cfg.words)) words = cfg.words.map((w) => String(w).trim()).filter(Boolean);
+  else if (cfg.text) words = String(cfg.text).trim().split(/\s+/).filter(Boolean);
+  else throw new Error("gold-price requires 'words'");
+  if (!words.length) throw new Error("gold-price requires non-empty 'words'");
+
+  let hl = cfg.highlight_idx;
+  if (hl == null || hl < 0 || hl >= words.length) hl = words.length - 1;
+
+  let lines;
+  if (words.length <= 3) lines = [words];
+  else {
+    const first = Math.ceil(words.length / 2);
+    lines = [words.slice(0, first), words.slice(first)];
+  }
+
+  let idx = 0;
+  const block = lines.map((line) => {
+    const spans = line.map((w) => {
+      const isHl = idx === hl;
+      idx += 1;
+      return `        <span class="gp-w"><span class="gp-wi${isHl ? " gp-hl" : ""}">${w}</span></span>`;
+    }).join("\n");
+    return `      <div class="gp-line">\n${spans}\n      </div>`;
+  }).join("\n");
+
+  return html.replace(
+    /(<div id="gp-stage"[^>]*>)[\s\S]*?(<!--\/gp-stage-->)/,
+    (m, open, end) => `${open}\n${block}\n      ${end}`
+  );
+}
+
+// growth-chart — فيديو شارت + "لاحظنا زيادة في المبيعات" كلمة-كلمة مع كلمة مميّزة خضراء.
+function subGrowthChart(html, cfg) {
+  let words = Array.isArray(cfg.words) ? cfg.words.map((w) => String(w).trim()).filter(Boolean)
+    : String(cfg.words || cfg.text || "").trim().split(/\s+/).filter(Boolean);
+  if (!words.length) throw new Error("growth-chart requires 'words'");
+  let hl = cfg.highlight_idx;
+  if (hl == null || hl < 0 || hl >= words.length) hl = words.length > 1 ? 1 : 0;
+  const spans = words.map((w, i) => `        <span class="gc-w"><span class="gc-wi${i === hl ? " gc-hl" : ""}">${w}</span></span>`).join("\n");
+  return html.replace(/<div class="gc-line">[\s\S]*?<!--\/gc-sign-->/,
+    () => `<div class="gc-line">\n${spans}\n      </div>\n      <!--/gc-sign-->`);
+}
+
+// news-flash — سطر واحد بقلم على الشريط الأصفر (بليند difference).
+function subNewsFlash(html, cfg) {
+  const text = Array.isArray(cfg.words) ? cfg.words.join(" ") : String(cfg.words || cfg.text || "").trim();
+  if (!text) throw new Error("news-flash requires 'words'");
+  return html.replace(/(<span id="nf-ink">)[\s\S]*?(<\/span>)/, (m, o, e) => `${o}${text}${e}`);
+}
+
+// handwrite-reveal — سطر واحد (توقيع) يُكتب تحت اليد.
+function subHandwriteReveal(html, cfg) {
+  const text = Array.isArray(cfg.words) ? cfg.words.join(" ") : String(cfg.words || cfg.text || "").trim();
+  if (!text) throw new Error("handwrite-reveal requires 'words'");
+  return html.replace(/(<span id="hw-ink">)[\s\S]*?(<\/span>)/, (m, o, e) => `${o}${text}${e}`);
+}
+
+// doc-reveal — عنوان (title) + متن (words) متمركزان موزونان على الورقة.
+function subDocReveal(html, cfg) {
+  const mkLine = (arr) => `<div class="line">` + arr.map((w) => `<span class="w"><span class="wi">${w}</span></span>`).join("") + `</div>`;
+  const title = cfg.title ? String(cfg.title).trim().split(/\s+/).filter(Boolean) : ["مشروع", "جديد"];
+  let body = Array.isArray(cfg.words) ? cfg.words.map((w) => String(w).trim()).filter(Boolean)
+    : (cfg.body ? String(cfg.body).trim().split(/\s+/).filter(Boolean) : ["موقع", "يمنتج", "مقاطع", "المحتوى", "بالـ AI"]);
+  if (!body.length) body = ["نص"];
+  // المتن موزون على سطرين (منصّف) إذا >3 كلمات، وإلا سطر واحد.
+  let bodyLines;
+  if (body.length <= 3) bodyLines = mkLine(body);
+  else {
+    const half = Math.ceil(body.length / 2);
+    bodyLines = mkLine(body.slice(0, half)) + "\n        " + mkLine(body.slice(half));
+  }
+  html = html.replace(/(<div id="b-title" class="block">)[\s\S]*?(<!--\/b-title-->)/, (m, o, e) => `${o}\n        ${mkLine(title.length ? title : ["مشروع", "جديد"])}\n        ${e}`);
+  html = html.replace(/(<div id="b-body" class="block">)[\s\S]*?(<!--\/b-body-->)/, (m, o, e) => `${o}\n        ${bodyLines}\n        ${e}`);
+  return html;
+}
+
+// orb-search — أورب بحث (CSS/SVG، بلا فيديو). النص كلمة-بكلمة في خانة البحث،
+// يُكتب عربي يمين→يسار. نحقن الكلمات في #qtext (السكربت يحسب طول التايبرايتر
+// من النص وقت التشغيل، فالتعديل يشتغل تلقائياً).
+function subOrbSearch(html, cfg) {
+  let words;
+  if (Array.isArray(cfg.words)) words = cfg.words.map((w) => String(w).trim()).filter(Boolean);
+  else if (cfg.query) words = String(cfg.query).trim().split(/\s+/).filter(Boolean);
+  else throw new Error("orb-search requires 'words'");
+  if (!words.length) throw new Error("orb-search requires non-empty 'words'");
+  const q = words.join(" ");
+  return html.replace(/(<span id="qtext">)[\s\S]*?(<\/span>)/, (m, p1, p2) => `${p1}${q}${p2}`);
+}
+
+// torn-paper — فيديو ورق ممزّق خلفية + نص على الورقة بكومبزت difference. النص
+// قابل للتعديل (words) ويُحقن في #tp-txt (الكشف clip-path مستقل عن طول النص).
+function subTornPaper(html, cfg) {
+  let words;
+  if (Array.isArray(cfg.words)) words = cfg.words.map((w) => String(w).trim()).filter(Boolean);
+  else if (cfg.text) words = String(cfg.text).trim().split(/\s+/).filter(Boolean);
+  else throw new Error("torn-paper requires 'words'");
+  if (!words.length) throw new Error("torn-paper requires non-empty 'words'");
+  const t = words.join(" ");
+  return html.replace(/(<span id="tp-txt">)[\s\S]*?(<\/span>)/, (m, p1, p2) => `${p1}${t}${p2}`);
+}
+
 // circle-reveal-split (Stage B): a stats/study "screenshot" card + the speaker
 // shrinking into a circle. The speaker video (.vc-video) stays and is fed + synced
 // by the shim (embedSrc/embedBase) — the template owns all the geometry/animation.
@@ -133,42 +249,128 @@ function subCircleRevealSplit(html, cfg) {
 // ─────────────────────────────────────────────────────────────────────────────
 // TEMPLATE REGISTRY (Stage A subset of motion_builder.py TEMPLATE_REGISTRY).
 
+// `lead` = ثواني الحركة/الأنيميشن قبل ظهور المحتوى المكتوب فعلياً. نطرحه من وقت
+// بداية الموشن (overlay-timing) فيبدأ الموشن أبكر بمقداره، وبذلك يتزامن المحتوى
+// مع الجملة المنطوقة (لا يتأخّر خلف الحركة). القوالب بلا kinetic-handoff تحتاج
+// lead أكبر لأن المحتوى يظهر بعد أنيميشن داخلي بلا تمهيد على الفيديو.
+// spotlight-num — رقم عملاق قابل للتعديل + كابشن كلمة-كلمة. حقلان: number + words.
+function subSpotlightNum(html, cfg) {
+  // قاعدة مطلقة (طلب المستخدم): الرقم العملاق خانة واحدة ١-٩ فقط — حتى مع
+  // التثبيت/التعديل اليدوي. متعدد الخانات (90) → أول خانة صالحة، وإلا "1".
+  const raw = (cfg.number != null && String(cfg.number).trim()) ? String(cfg.number).trim() : "1";
+  const m1 = raw.match(/[1-9١-٩]/);
+  const number = m1 ? (("١٢٣٤٥٦٧٨٩".indexOf(m1[0]) >= 0) ? String("١٢٣٤٥٦٧٨٩".indexOf(m1[0]) + 1) : m1[0]) : "1";
+  html = html.replace(/(<div id="sn-num"[^>]*>)[\s\S]*?(<\/div>)/, () => `<div id="sn-num">${number}</div>`);
+  let words;
+  if (Array.isArray(cfg.words)) words = cfg.words.map((w) => String(w).trim()).filter(Boolean);
+  else if (cfg.text) words = String(cfg.text).trim().split(/\s+/).filter(Boolean);
+  else words = [];
+  if (!words.length) words = ["النص"];
+  const spans = words.map((w) => `<span class="wi">${w}</span>`).join(" ");
+  html = html.replace(/(<div id="sn-txt"[^>]*>)[\s\S]*?(<\/div>)/, (m, p1, p2) => `${p1}\n        ${spans}\n      ${p2}`);
+  return html;
+}
+
 export const TEMPLATE_REGISTRY = {
   "icon-callout": {
     file: "icon-callout.html", params: ["words"],
-    cut_local: 3.0, exit_local: 5.0, total: 7.5,
+    cut_local: 3.0, exit_local: 5.0, total: 7.5, lead: 0.5,
     substitute: subIconCallout,
   },
   "image-headline-zoom": {
     file: "image-headline-zoom.html", params: ["image", "words"],
-    cut_local: 3.0, exit_local: 5.5, total: 7.0,
+    // lead مرفوع: نص القالب يظهر متأخّراً داخلياً، فنبدأ الموشن أبكر ليتزامن النص مع الكلام.
+    cut_local: 3.0, exit_local: 5.5, total: 7.0, lead: 1.4,
     substitute: subImageHeadlineZoom,
   },
   "arrow-trail": {
     file: "arrow-trail.html", params: ["image", "words"],
-    cut_local: 3.0, exit_local: 7.0, total: 8.5,
+    // lead مرفوع كثيراً: النقاط تظهر متأخّرة جداً داخلياً؛ نبدأ الموشن أبكر ليتزامن الظهور مع الكلام.
+    cut_local: 3.0, exit_local: 7.0, total: 8.5, lead: 2.2,
     substitute: subArrowTrail,
   },
   "quote-paper": {
     file: "quote-paper.html", params: ["words"],
-    cut_local: 2.5, exit_local: 5.1, total: 7.5,
+    cut_local: 2.5, exit_local: 5.6, total: 8.0, lead: 0.5,
     substitute: subQuotePaper,
   },
   "circle-pop": {
     file: "circle-pop.html", params: ["image", "headline_words"],
-    cut_local: 1.5, exit_local: 3.0, total: 4.5,
+    // lead مرفوع: الصورة+العنوان يظهران بعد ~1.8s داخلياً، فنبدأ أبكر ليتزامن مع الكلام.
+    cut_local: 1.5, exit_local: 3.0, total: 4.5, lead: 1.8,
     no_kinetic_handoff: true,
     substitute: subCirclePop,
   },
   "circle-reveal-split": {
     file: "circle-reveal-split.html", params: ["headline"],
     // Drive the template from t=0 (cut_local 0): the speaker plays full-frame
-    // then morphs into the circle while the card rises. Window ends at 6s
-    // (before the return-shot exit, which we don't use).
-    cut_local: 0, exit_local: 5.0, total: 7.0,
+    // then morphs into the circle while the card rises. Window ends at 5.5s
+    // (طوّلناها 0.5s بطلب المستخدم). lead 1.5: البطاقة تظهر بعد أنيميشن التحول.
+    cut_local: 0, exit_local: 5.5, total: 7.0, lead: 1.5,
     no_kinetic_handoff: true, // template shrinks the speaker into a circle itself
     sceneVideo: true,         // keep .vc-video; shim feeds + syncs it
     substitute: subCircleRevealSplit,
+  },
+  // أوفرلي نصّي بحت فوق المتحدث (مكتبة الموشن). بلا فيديو خلفية، بلا kinetic
+  // handoff: النص يظهر كلمة-كلمة ثم يخرج بنعومة داخل نافذة 3s. cut_local 0 =
+  // المحتوى من بداية الموشن. lead صغير لأن الظهور يبدأ بعد 0.3s فقط.
+  "spotlight-num": {
+    file: "spotlight-num.html", params: ["words"],
+    // رقم + كابشن على خلفية القوالب القديمة، دخول/خروج بالكرة. root شفّاف.
+    cut_local: 0, exit_local: 4.5, total: 4.5, lead: 0.3,
+    no_kinetic_handoff: true,
+    substitute: subSpotlightNum,
+  },
+  "gold-price": {
+    file: "gold-price.html", params: ["words"],
+    // نقل حرفي للقالب الأصلي (3.03s): فوتيج فلوس بخلفيته + نص + زوم ملصق.
+    // cut_local 0 = الموشن من بدايته؛ النافذة = الكليب كامل. lead 0.5 لأن النص
+    // يبدأ عند 0.5s. الفيديو يسيّره الـ shim (.hf-bg-video).
+    cut_local: 0, exit_local: 3.03, total: 3.03, lead: 0.5,
+    no_kinetic_handoff: true,
+    bgVideo: true, // القالب فيه فيديو خلفية خاص (.hf-bg-video) يسيّره الـ shim
+    substitute: subGoldPrice,
+  },
+  // orb-search — موشن جرافيك ملء الشاشة (CSS/SVG، بلا فيديو، خلفيته الغامقة تغطّي
+  // المتحدث). 3.5s. النص قابل للتعديل (words).
+  "orb-search": {
+    file: "orb-search.html", params: ["words"],
+    cut_local: 0, exit_local: 3.5, total: 3.5, lead: 0.3,
+    no_kinetic_handoff: true,
+    substitute: subOrbSearch,
+  },
+  // torn-paper — فيديو ورق ممزّق خاص (.hf-bg-video) + نص difference. 2.8s.
+  "torn-paper": {
+    file: "torn-paper.html", params: ["words"],
+    cut_local: 0, exit_local: 2.8, total: 2.8, lead: 0.35,
+    no_kinetic_handoff: true,
+    bgVideo: true,
+    substitute: subTornPaper,
+  },
+  // قوالب motion-lab (فيديو خلفية خاص + نص). كلها no_kinetic_handoff + bgVideo.
+  "growth-chart": {
+    file: "growth-chart.html", params: ["words"],
+    cut_local: 0, exit_local: 2.77, total: 2.77, lead: 0.3,
+    no_kinetic_handoff: true, bgVideo: true,
+    substitute: subGrowthChart,
+  },
+  "news-flash": {
+    file: "news-flash.html", params: ["words"],
+    cut_local: 0, exit_local: 3.33, total: 3.33, lead: 0.3,
+    no_kinetic_handoff: true, bgVideo: true,
+    substitute: subNewsFlash,
+  },
+  "doc-reveal": {
+    file: "doc-reveal.html", params: ["words"],
+    cut_local: 0, exit_local: 4.97, total: 4.97, lead: 0.5,
+    no_kinetic_handoff: true, bgVideo: true,
+    substitute: subDocReveal,
+  },
+  "handwrite-reveal": {
+    file: "handwrite-reveal.html", params: ["words"],
+    cut_local: 0, exit_local: 6.1, total: 6.1, lead: 0.5,
+    no_kinetic_handoff: true, bgVideo: true,
+    substitute: subHandwriteReveal,
   },
 };
 
@@ -325,6 +527,29 @@ const FIT_AND_SHIM = `
     }
   }
 
+  // Template-owned background video (.hf-bg-video) — مثل فوتيج الفلوس في
+  // gold-price. بعكس sceneVideo يحتفظ بمصدره الخاص (من أصول القالب) ويُسيَّر
+  // بالوقت المحلي للموشن، فالأوفرلي يحمل كليبه الخاص (معاينة==رندر).
+  //   exact=1 (render): نضبط currentTime كل فريم (دقّة فريمية).
+  //   else   (preview): نشغّله real-time ونصحّح فقط عند انحراف >0.35s.
+  var _bgs = Array.prototype.slice.call(document.querySelectorAll('.hf-bg-video'));
+  _bgs.forEach(function(v){ v.muted = true; v.playsInline = true; v.preload = 'auto'; });
+  function syncBg(t){
+    if(!_bgs.length) return;
+    var want = Math.max(0, Number(t) || 0);
+    _bgs.forEach(function(v){
+      if(_exact){
+        try { v.currentTime = want; } catch(e){}
+      } else {
+        var cur = v.currentTime || 0;
+        if(v.paused || Math.abs(cur - want) > 0.35){
+          try { v.currentTime = want; } catch(e){}
+          var p = v.play(); if(p && p.catch) p.catch(function(){});
+        }
+      }
+    });
+  }
+
   // Bind the template's paused GSAP timeline (window.__timelines[...]) to the
   // editor's seek contract (window.__HF_MOTION_API), mirroring harness.js.
   function bind(){
@@ -337,6 +562,7 @@ const FIT_AND_SHIM = `
       tl.seek(c, false);   // suppressEvents=false so onUpdate-driven tweens fire
       tl.pause();
       syncScene(t, embedOverride);
+      syncBg(t);
     }
     window.__HF_MOTION_API = { tl: tl, applySeek: applySeek, duration: duration };
     window.addEventListener('message', function(e){
@@ -460,8 +686,10 @@ export async function buildMotionTemplate(templateName, cfg = {}) {
       total: reg.total,
       noKineticHandoff: !!reg.no_kinetic_handoff,
       sceneVideo: !!reg.sceneVideo, // shim feeds the embedded speaker video
+      bgVideo: !!reg.bgVideo,       // shim seeks the template's own bg video (exact=1 in render)
       visibleDuration,
       seekOffset: cutLocal,
+      lead: reg.lead || 0, // تقديم بداية الموشن ليتزامن المحتوى مع الجملة
     },
   };
 }

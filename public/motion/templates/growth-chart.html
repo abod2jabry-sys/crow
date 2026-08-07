@@ -1,0 +1,48 @@
+<template id="growth-chart-template">
+  <div data-composition-id="growth-chart" data-width="1080" data-height="1920">
+    <!-- نقل لقالب motion-lab/growth-chart: زوم-اوت مستمر + نص يظهر ويخرج مع الفيديو. -->
+    <style>
+      [data-composition-id="growth-chart"] { position: absolute; inset: 0; width: 1080px; height: 1920px; overflow: hidden; background: transparent; }
+      @font-face { font-family: 'CairoGrowth'; font-style: normal; font-weight: 800; font-display: block; src: url("assets/Cairo-800-arabic.woff2") format('woff2'); }
+      [data-composition-id="growth-chart"] #gc-zoom { position: absolute; inset: 0; transform-origin: 50% 50%; }
+      [data-composition-id="growth-chart"] #gc-bg { position: absolute; inset: 0; width: 1080px; height: 1920px; object-fit: cover; }
+      [data-composition-id="growth-chart"] #gc-sign { position: absolute; left: 0; right: 0; top: 180px; display: flex; flex-direction: column; align-items: center; gap: 4px; direction: rtl; }
+      [data-composition-id="growth-chart"] .gc-line { display: flex; flex-direction: row; flex-wrap: wrap; direction: rtl; gap: 0.30em; justify-content: center; font-family: 'CairoGrowth', sans-serif; font-weight: 800; font-size: 88px; line-height: 1.32; color: #f4f3ee; text-shadow: 0 2px 18px rgba(0,0,0,0.55); max-width: 940px; }
+      [data-composition-id="growth-chart"] .gc-w  { display: inline-block; overflow: hidden; padding: 0 0.03em; }
+      [data-composition-id="growth-chart"] .gc-wi { display: block; }
+      [data-composition-id="growth-chart"] .gc-hl { color: #46e08a; }
+    </style>
+
+    <div id="gc-zoom">
+      <video id="gc-bg" class="clip hf-bg-video" src="assets/growth-chart-bg.mp4"
+             data-start="0" data-duration="2.77" data-track-index="0" data-volume="0" muted playsinline></video>
+    </div>
+
+    <div id="gc-sign" class="clip" data-start="0" data-duration="2.77" data-track-index="1">
+      <div class="gc-line">
+        <span class="gc-w"><span class="gc-wi">لاحظنا</span></span>
+        <span class="gc-w"><span class="gc-wi gc-hl">زيادة</span></span>
+        <span class="gc-w"><span class="gc-wi">في</span></span>
+        <span class="gc-w"><span class="gc-wi">المبيعات</span></span>
+      </div>
+      <!--/gc-sign-->
+    </div>
+
+    <script>
+      window.__timelines = window.__timelines || {};
+      (function () {
+        const tl = gsap.timeline({ paused: true });
+        const root = '[data-composition-id="growth-chart"]';
+        const words = gsap.utils.toArray(root + ' .gc-wi');
+
+        // بدون زوم — الفوتيج ثابت (طلب المستخدم). النص فقط يتحرّك.
+        gsap.set(root + ' #gc-zoom', { scale: 1.0 });
+
+        tl.fromTo(words, { yPercent: 125 }, { yPercent: 0, duration: 0.62, ease: 'power3.out', stagger: 0.12 }, 0.35);
+        tl.to(root + ' #gc-sign', { opacity: 0, y: -36, duration: 0.4, ease: 'power2.in' }, 2.37);
+
+        window.__timelines["growth-chart"] = tl;
+      })();
+    </script>
+  </div>
+</template>

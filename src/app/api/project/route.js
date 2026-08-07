@@ -1,3 +1,4 @@
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { NextResponse } from "next/server";
 import { denyIfNotOwner } from "@/lib/ownership";
 import { readFile } from "fs/promises";
@@ -15,7 +16,7 @@ export async function GET(request) {
     return NextResponse.json({ error: "مطلوب معرف المشروع" }, { status: 400 });
   }
 
-  const projectDir = join(process.cwd(), "projects", projectId);
+  const projectDir = join(PROJECTS_ROOT, projectId);
   const metaPath = join(projectDir, "meta.json");
 
   if (!existsSync(metaPath)) {

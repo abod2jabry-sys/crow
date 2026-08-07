@@ -12,6 +12,7 @@
 //   [{ id, url, thumbnail, title, source, kind, duration?, attribution?,
 //      width?, height?, addedAt }]
 
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { NextResponse } from "next/server";
 import { readFile, writeFile, rename, mkdir } from "fs/promises";
 import { join } from "path";
@@ -22,7 +23,7 @@ export const dynamic = "force-dynamic";
 const MAX_ITEMS = 60;
 
 function shelfPath(projectId) {
-  return join(process.cwd(), "projects", projectId, "shelf.json");
+  return join(PROJECTS_ROOT, projectId, "shelf.json");
 }
 
 async function readShelf(projectId) {
@@ -36,7 +37,7 @@ async function readShelf(projectId) {
 async function writeShelf(projectId, items) {
   const p = shelfPath(projectId);
   // Ensure the project dir exists (defensive — caller passes a valid id).
-  const dir = join(process.cwd(), "projects", projectId);
+  const dir = join(PROJECTS_ROOT, projectId);
   if (!existsSync(dir)) await mkdir(dir, { recursive: true });
   const tmp = p + ".tmp";
   await writeFile(tmp, JSON.stringify(items.slice(0, MAX_ITEMS), null, 2));

@@ -45,11 +45,27 @@ export const MIN_OVERLAY_SEC = 1.5;       // B below this after shrinking → dr
 export const MIN_SPLIT_SEC = 0.4;
 export const MIN_PART_SEC = 0.3;          // slivers smaller than this are dropped
 
+// نضمّن customStartTime/originalStartTime في المفتاح: في الفيديو أحادي الكتلة كل
+// الـ overlays لها segmentIndex=0، فبدونه يتكرّر المفتاح (motion||0|) ويحذف React
+// عناصر. الوقت الصريح يجعل كل overlay فريداً.
 export const keyOf = (m) =>
-  `${m.type}|${m.filename || ""}|${m.segmentIndex ?? m.customStartTime ?? "?"}|${m.chunkIndex ?? ""}`;
+  `${m.type}|${m.filename || ""}|${m.segmentIndex ?? "?"}|${m.customStartTime ?? m.originalStartTime ?? ""}|${m.chunkIndex ?? ""}`;
 
 // سبلتان فجوتهما ≤ هذا = "ملتصقان" (سلسلة واحدة — المتحدث لا يطلع/ينزل بينهما).
 export const SPLIT_MERGE_GAP = 0.35;
+
+// النزول الافتراضي للمتحدث في السبلت (٢٥٪) لو ما توفّر تحليل وجه.
+export const SPLIT_DROP_DEFAULT = 0.25;
+
+// نسبة نزول المتحدث في السبلت محسوبة من موضع الوجه عمودياً (centerY 0-1):
+// نريد مركز الوجه ينتهي عند ~0.72 (وسط النصف السفلي) بعد النزول، فالنزول =
+// 0.72 − centerY، مقيّداً [0.12, 0.55]. بلا وجه → الافتراضي. يُستعمل في المعاينة
+// والرندر من نفس المصدر فيتطابق النزول، ويتكيّف مع ارتفاع/انخفاض الوجه في الكادر.
+export function splitDropFromFaceCenterY(centerY) {
+  if (centerY == null || !(centerY > 0)) return SPLIT_DROP_DEFAULT;
+  const drop = 0.72 - centerY;
+  return Math.max(0.12, Math.min(0.55, Math.round(drop * 1000) / 1000));
+}
 
 // دمج نوافذ السبلت المتلاصقة في "سلاسل" نزول/طلوع المتحدث — مصدر واحد
 // يستهلكه الرندر (tweens على #cut) والمعاينة (transform على فيديو المتحدث)،
@@ -122,7 +138,16 @@ const BROLL_USER_CAP_SEC = 8;
 // Compute raw (pre-collision) range for a motion clip.
 function rawMotionRange(m, segments) {
   let startSec = null;
-  if (m.originalStartTime != null) {
+  // customStartTime = الموضع الصريح الذي يضعه المستخدم (سحب من مكتبة الموشن،
+  // أو تحريك موشن موجود على التايم لاين). يفوز على originalStartTime وعلى
+  // segmentIndex — نفس أولوية البيرول (rawBrollRangeClean). قبل هذا التصحيح
+  // كان الموشن يتجاهل customStartTime كلياً ويسقط على segments[segmentIndex]
+  // .outputStart، وبما أن إفلات القالب يثبّت segmentIndex على أول مقطع صالح
+  // (٢)، كانت كل الموشنات المضافة تنزل على نفس الثانية (شكوى المستخدم).
+  if (m.customStartTime != null) {
+    startSec = originalToOutputSec(m.customStartTime, segments);
+  }
+  if (startSec == null && m.originalStartTime != null) {
     startSec = originalToOutputSec(m.originalStartTime, segments);
   }
   if (startSec == null) {
@@ -133,6 +158,9 @@ function rawMotionRange(m, segments) {
   const dur = (m.customDuration != null && m.customDuration > 0)
     ? m.customDuration
     : MOTION_DEFAULT_SEC;
+  // بداية الكليب = لحظة بدء ظهور الموشن (بلا تقديم leadSec). كان التقديم يجعل
+  // الكليب يبدأ قبل ظهور الموشن بثانية تقريباً (شكوى المستخدم)؛ الآن البداية
+  // مطابقة للحظة الجملة/المحتوى. يُطبّق على المعاينة والرندر معاً (مصدر واحد).
   return { startSec, endSec: startSec + dur };
 }
 
@@ -144,7 +172,9 @@ function rawBrollRangeClean(m, segments, allSplit = false) {
   // نافذتها من المقطع **الحالي** بالوقت الناتج وقت العرض — فتتبع المقطع مهما
   // تغيّر (تعديل التايم لاين)، تقسّمه بالضبط، ولا تتجاوزه ولا تترك فجوة. أمتن
   // من تخزين وقت مطلق (الذي ينكسر لو تغيّرت أو تداخلت المقاطع).
-  if (m.chunkCount > 1 && m.chunkIndex != null) {
+  // استثناء: سحب المستخدم (customStartTime) يفوز حتى على الشريحة — وإلا تحريك
+  // شريحة سبلت من التايم لاين يرتد بصمت (نفس مبدأ إصلاح الموشن).
+  if (m.chunkCount > 1 && m.chunkIndex != null && m.customStartTime == null) {
     const seg = segments[m.segmentIndex];
     if (!seg) return null;
     const segOutEnd = seg.outputEnd ?? (seg.outputStart + (seg.duration || 0));

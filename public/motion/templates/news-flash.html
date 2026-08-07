@@ -1,0 +1,37 @@
+<template id="news-flash-template">
+  <div data-composition-id="news-flash" data-width="1080" data-height="1920">
+    <!-- نقل لقالب motion-lab/news-flash: نص بقلم على الشريط الأصفر + بليند difference. -->
+    <style>
+      [data-composition-id="news-flash"] { position: absolute; inset: 0; width: 1080px; height: 1920px; overflow: hidden; background: transparent; }
+      @font-face { font-family: 'ArefRuqaaNF'; font-style: normal; font-weight: 700; font-display: block; src: url("assets/ArefRuqaa-Bold-arabic.woff2") format('woff2'); }
+      [data-composition-id="news-flash"] #nf-bg { position: absolute; inset: 0; width: 1080px; height: 1920px; object-fit: cover; }
+      [data-composition-id="news-flash"] #nf-sign { position: absolute; left: 0; right: 0; top: 975px; height: 150px; display: flex; justify-content: center; align-items: center; }
+      [data-composition-id="news-flash"] #nf-ink {
+        display: flex; align-items: center; white-space: nowrap; direction: rtl;
+        font-family: 'ArefRuqaaNF', serif; font-weight: 700; font-size: 88px; line-height: 1;
+        color: #333333;
+        clip-path: inset(0 0 0 100%);
+      }
+    </style>
+
+    <video id="nf-bg" class="clip hf-bg-video" src="assets/news-flash-bg.mp4"
+           data-start="0" data-duration="3.33" data-track-index="0" data-volume="0" muted playsinline></video>
+
+    <div id="nf-sign" class="clip" data-start="0" data-duration="3.33" data-track-index="1">
+      <span id="nf-ink">أفضل موقع مونتاج</span>
+    </div>
+
+    <script>
+      window.__timelines = window.__timelines || {};
+      (function () {
+        const tl = gsap.timeline({ paused: true });
+        const root = '[data-composition-id="news-flash"]';
+        // كشف من اليمين لليسار (عربي) بـ clip-path — مستقل عن قياس الخط.
+        tl.fromTo(root + ' #nf-ink',
+          { clipPath: 'inset(0 0 0 100%)' },
+          { clipPath: 'inset(0 0 0 0%)', duration: 1.05, ease: 'power1.inOut' }, 0.1);
+        window.__timelines["news-flash"] = tl;
+      })();
+    </script>
+  </div>
+</template>

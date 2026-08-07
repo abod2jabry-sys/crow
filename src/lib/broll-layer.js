@@ -14,7 +14,16 @@
 
 export const FADE_SEC = 0.18;          // نافذة دخول/خروج البي رول والسبلت
 export const PRE_BROLL_SEC = 0.2;      // وميض الترانزيشن يبدأ قبل اللقطة
-export const TRANSITION_BLEND = "lighten";
+// وضع الدمج للترانزيشن = **screen** (طلب المستخدم: Composite Mode → Screen،
+// نفس ما يسمّيه محرّرو الفيديو «طبقة أدجستمنت»).
+// لماذا screen بالذات: المعادلة 1-(1-a)(1-b) تجعل **الأسود شفافاً تماماً**،
+// فتظهر الومضة وحدها فوق المشهد. وبما أن مقاطع الترانزيشن تبدأ وتنتهي بأسود،
+// صار الظهور والاختفاء يجيان من محتوى الفيديو نفسه — فاستغنينا عن تلاشي
+// الـopacity الصناعي الذي كان يبهت الومضة في ذروتها.
+export const TRANSITION_BLEND = "screen";
+// مستوى صوت الومضة — **مصدر واحد** للمعاينة و master. كان 0.7 مكتوباً حرفياً
+// في الرندر فقط، والمعاينة صامتة أصلاً.
+export const TRANSITION_VOLUME = 0.7;
 // السبلت: النصف العلوي يبقى ٥٠٪ (حجم الموشن كامل، بلا تصغير)، لكن يُزاح لأعلى
 // بمقدار SPLIT_TOP_SHIFT_PCT — فيرتفع الموشن قليلاً ويظهر الفيديو الأصلي (المتحدث)
 // أعلى (نشوف منه أكثر من فوق). يُطبّق على كل أنماط السبلت (بيرول/موشن/AI).
@@ -69,6 +78,10 @@ export function buildLayerParts({ projectId, brolls, totalSec, mediaBase = "" })
 
   const list = (brolls || []).filter((b) => b.m?.filename);
   const splitsAll = list.filter((b) => b.m.type === "split");
+  // أي لقطات لها ومضة ترانزيشن — من **نفس** computeTransitionPlan التي تبني
+  // طبقة الومضات، فلا يمكن أن يختلف الحكم بين الطبقتين. الفهرس idx هو موضع
+  // اللقطة داخل list نفسها.
+  const withFlash = new Set(computeTransitionPlan(list, totalSec).map((t) => t.idx));
 
   list.forEach((b, i) => {
     const m = b.m;
@@ -105,42 +118,90 @@ export function buildLayerParts({ projectId, brolls, totalSec, mediaBase = "" })
       if (slideIn) tweens.push(`tl.fromTo("#${wid}", { y: "-100%" }, { y: "0%", duration: ${FADE_SEC}, ease: "power1.out", immediateRender: false }, ${start.toFixed(3)});`);
       if (slideOut) tweens.push(`tl.to("#${wid}", { y: "-100%", duration: ${FADE_SEC}, ease: "power1.in", immediateRender: false }, ${(end - FADE_SEC).toFixed(3)});`);
     } else {
-      // بي رول كامل الشاشة: ظهور/اختفاء fade على الغلاف.
+      // بي رول كامل الشاشة.
+      //
+      // ⚠️ مع وجود ومضة ترانزيشن: الظهور **لحظي بلا تلاشي**.
+      // السبب (عطب حقيقي شخّصه المستخدم): لقطات البي رول تبدأ عادةً *بالضبط*
+      // عند حدّ قصّة، فعند تلك اللحظة يقفز الفيديو الأصلي إلى مشهد آخر تماماً.
+      // التلاشي (0.18ث) كان يُبقي البي رول شبه شفاف خلال القفزة، فيرى المشاهد
+      // ٠.١٨ث من **اللقطة المقفوز إليها** قبل أن يغطيها البي رول — وهذا ما وُصف
+      // بـ«يظهر جزء من الفيديو الأصلي بوقت مختلف والترانزيشن فوقه».
+      // الومضة نفسها هي التي تخفي التغيّر، فالتلاشي زائد وضار معاً.
+      // بلا ومضة (transition = none) نُبقي التلاشي — وإلا صار القطع فجّاً.
+      const hasFlash = withFlash.has(i);
       clips.push(`<div id="${wid}" style="position:absolute;inset:0;overflow:hidden;z-index:20;opacity:0;">${media}</div>`);
-      tweens.push(`tl.fromTo("#${wid}", { opacity: 0 }, { opacity: 1, duration: ${FADE_SEC}, immediateRender: false }, ${start.toFixed(3)});`);
-      tweens.push(`tl.to("#${wid}", { opacity: 0, duration: ${FADE_SEC}, immediateRender: false }, ${(end - FADE_SEC).toFixed(3)});`);
+      if (hasFlash) {
+        tweens.push(`tl.set("#${wid}", { opacity: 1, immediateRender: false }, ${start.toFixed(3)});`);
+        tweens.push(`tl.set("#${wid}", { opacity: 0, immediateRender: false }, ${end.toFixed(3)});`);
+      } else {
+        tweens.push(`tl.fromTo("#${wid}", { opacity: 0 }, { opacity: 1, duration: ${FADE_SEC}, immediateRender: false }, ${start.toFixed(3)});`);
+        tweens.push(`tl.to("#${wid}", { opacity: 0, duration: ${FADE_SEC}, immediateRender: false }, ${(end - FADE_SEC).toFixed(3)});`);
+      }
     }
   });
 
-  // ومضات الترانزيشن (مرئيات فقط — الصوت يبقى في master للمكساج).
-  const trans = computeTransitionPlan(list, totalSec);
-  trans.forEach((t) => {
-    // كل الترانزيشن فيديو الآن. الفيديو نفسه muted داخل الطبقة (يتجنّب صوتاً
-    // مزدوجاً)؛ صوت الترانزيشن يُمكسج من <audio> في master بنفس التوقيت.
+  // الترانزيشن **ليس هنا** — له طبقته المستقلة (buildTransitionParts أدناه).
+  return { clipsHtml: clips.join("\n"), tweensJs: tweens.join("\n  ") };
+}
+
+// ───────────────────────────────────────────────────────────────────────
+// طبقة الترانزيشن — **منفصلة عن طبقة البي رول عمداً**
+//
+// السبب (عطب حقيقي استمر طويلاً): mix-blend-mode يدمج العنصر مع خلفيته داخل
+// **سياق التكديس** الخاص به فقط. ومضات الترانزيشن كانت داخل طبقة البي رول،
+// وهي محبوسة في:
+//     المعاينة → <iframe>  (مستند منفصل تماماً — يستحيل أن يدمج مع فيديو الأم)
+//     الرندر   → <div z-index:20> (سياق تكديس مغلق فوق #cut)
+// فكان الأسود في مقطع الترانزيشن يُرسم **أسود صلباً** فوق المشهد بدل أن يختفي،
+// أياً كان وضع الدمج (lighten قديماً أو screen). الدمج على العنصر الداخلي عديم
+// الأثر ما دامت الحاوية معزولة.
+//
+// الحل: الومضات في طبقة مستقلة، والدمج يُطبَّق على **حاويتها** (الـiframe في
+// المعاينة، وdiv المضيف في الرندر) — فتدمج مع كل ما تحتها: الفيديو + البي رول.
+// المحتوى نفسه يُبنى هنا مرّة واحدة ⇒ المعاينة == الرندر.
+export function buildTransitionParts({ brolls, totalSec, mediaBase = "", muted = true }) {
+  const clips = [];
+  const tweens = [];
+  const list = (brolls || []).filter((b) => b.m?.filename);
+
+  computeTransitionPlan(list, totalSec).forEach((t) => {
+    // الصوت — الفرق الوحيد المشروع بين الجهتين (اختلاف منصّة لا اختلاف منطق):
+    //   الرندر  muted=true  → master يمكسج <audio> بنفس التوقيت والمستوى.
+    //   المعاينة muted=false → ما فيه master، فمشغّل الطبقة يشغّل صوت المقطع
+    //                          نفسه. بدونها كان صوت الترانزيشن غائباً تماماً
+    //                          عن المحرّر رغم وجوده في الفيديو المُصدَّر.
+    // المستوى واحد في الجهتين (TRANSITION_VOLUME) — وإلا سمعه المستخدم بقوّة
+    // مختلفة عمّا سيُصدَّر.
     const mk = (id, at) => {
-      clips.push(`<video id="${id}" class="trans" data-start="${at.toFixed(3)}" data-duration="${t.dur.toFixed(3)}" data-track-index="22" src="${mediaBase}${t.file}" muted playsinline style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;mix-blend-mode:${TRANSITION_BLEND};z-index:22;pointer-events:none;"></video>`);
-      tweens.push(`tl.to("#${id}", { opacity: 1, duration: ${(t.dur * 0.5).toFixed(3)}, ease: "power2.in", immediateRender: false }, ${at.toFixed(3)});`);
-      tweens.push(`tl.to("#${id}", { opacity: 0, duration: ${(t.dur * 0.5).toFixed(3)}, ease: "power2.out", immediateRender: false }, ${(at + t.dur * 0.5).toFixed(3)});`);
+      clips.push(`<video id="${id}" class="trans" data-start="${at.toFixed(3)}" data-duration="${t.dur.toFixed(3)}" data-track-index="22" data-volume="${TRANSITION_VOLUME}" src="${mediaBase}${t.file}"${muted ? " muted" : ""} playsinline style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;pointer-events:none;"></video>`);
+      // بلا تلاشي: تشغيل/إطفاء لحظي — الأسود في طرفَي المقطع يعطي التدرّج
+      // الطبيعي بعد أن صار الدمج فعّالاً.
+      // immediateRender:false إلزامي مع tl.set، وإلا طبّق GSAP الحالة عند
+      // الزمن ٠ فظهرت **كل** الومضات من أول فريم.
+      tweens.push(`tl.set("#${id}", { opacity: 1, immediateRender: false }, ${at.toFixed(3)});`);
+      tweens.push(`tl.set("#${id}", { opacity: 0, immediateRender: false }, ${(at + t.dur).toFixed(3)});`);
     };
     mk(`tin-${t.idx}`, t.entryStart);
     mk(`tout-${t.idx}`, t.exitStart);
   });
 
-  return { clipsHtml: clips.join("\n"), tweensJs: tweens.join("\n  ") };
+  return { clipsHtml: clips.join("\n"), tweensJs: tweens.join("\n  "), count: clips.length };
 }
 
 // غلاف الرندر: sub-composition بقالب <template> يحمّله master عبر
 // data-composition-src — المحرك يسجّل timeline الطبقة ويضبط فيديوهاتها بنفسه.
-export function buildSubCompositionHtml({ parts, totalSec, W, H, gsapSrc }) {
-  return `<template id="broll-layer-template">
-  <div data-composition-id="broll-layer" data-width="${W}" data-height="${H}">
+// compositionId: يُمرَّر لأن الترانزيشن صار تركيبة ثانية مستقلة (trans-layer)
+// بنفس البنية — والمحرك يفهرس الـtimelines بهذا المعرّف، فلو تكرّر تصادمتا.
+export function buildSubCompositionHtml({ parts, totalSec, W, H, gsapSrc, compositionId = "broll-layer" }) {
+  return `<template id="${compositionId}-template">
+  <div data-composition-id="${compositionId}" data-width="${W}" data-height="${H}">
     ${parts.clipsHtml}
     <script src="${gsapSrc}"><\/script>
     <script>
       window.__timelines = window.__timelines || {};
       const tl = gsap.timeline({ paused: true });
       ${parts.tweensJs}
-      window.__timelines["broll-layer"] = tl;
+      window.__timelines["${compositionId}"] = tl;
     <\/script>
   </div>
 </template>
@@ -179,6 +240,12 @@ ${parts.clipsHtml}
     dur: parseFloat(el.dataset.duration) || 0,
     isVideo: el.tagName === "VIDEO",
   }));
+  // مستوى الصوت من data-volume (ومضات الترانزيشن غير المكتومة) — نفس القيمة
+  // التي يستخدمها master، فما يسمع المستخدم مستوى ثم يُصدَّر مستوى آخر.
+  for (const c of clips) {
+    const v = parseFloat(c.el.dataset.volume);
+    if (c.isVideo && !isNaN(v)) { try { c.el.volume = Math.max(0, Math.min(1, v)); } catch {} }
+  }
   let playing = false;
   function applySeek(t) {
     tl.seek(Math.max(0, Math.min(${totalSec.toFixed(3)}, t)), false);

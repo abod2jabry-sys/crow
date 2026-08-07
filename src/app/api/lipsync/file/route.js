@@ -1,5 +1,6 @@
 // خدمة ملف نتيجة اللبسنق للمعاينة/التحميل — GET ?id=&name=
 // تدعم Range requests حتى يعمل الـ seek في مشغّل الفيديو.
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { createReadStream, existsSync, statSync } from "fs";
 import { join, basename } from "path";
 
@@ -15,7 +16,7 @@ export async function GET(request) {
     return new Response("id غير صالح", { status: 400 });
   }
   const safeName = basename(name); // أمان: اسم ملف فقط (لا مسارات)
-  const path = join(process.cwd(), "projects", "lipsync", String(id), safeName);
+  const path = join(PROJECTS_ROOT, "lipsync", String(id), safeName);
   if (!existsSync(path)) return new Response("غير موجود", { status: 404 });
 
   const stat = statSync(path);

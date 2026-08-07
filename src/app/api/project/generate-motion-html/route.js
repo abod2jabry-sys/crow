@@ -1,3 +1,4 @@
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { NextResponse } from "next/server";
 import { readFile, writeFile, mkdir } from "fs/promises";
 import { join } from "path";
@@ -79,7 +80,7 @@ export async function POST(request) {
       return NextResponse.json({ error: "projectId و motionIndex مطلوبين" }, { status: 400 });
     }
 
-    const projectDir = join(process.cwd(), "projects", projectId);
+    const projectDir = join(PROJECTS_ROOT, projectId);
     const motionPath = join(projectDir, "motion_codes.json");
     const segPath = join(projectDir, "final_segments.json");
     if (!existsSync(motionPath)) {

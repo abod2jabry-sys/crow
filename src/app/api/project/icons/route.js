@@ -1,4 +1,6 @@
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { NextResponse } from "next/server";
+import { serverError } from "@/lib/api-error";
 import { writeFile, readFile, unlink, mkdir } from "fs/promises";
 import { join } from "path";
 import { existsSync } from "fs";
@@ -16,7 +18,7 @@ export const dynamic = "force-dynamic";
 async function ensureDir(d) { if (!existsSync(d)) await mkdir(d, { recursive: true }); }
 
 function iconsPath(projectId) {
-  return join(process.cwd(), "projects", projectId, "icons.json");
+  return join(PROJECTS_ROOT, projectId, "icons.json");
 }
 
 async function loadIcons(projectId) {
@@ -28,7 +30,7 @@ async function loadIcons(projectId) {
 }
 
 async function saveIcons(projectId, arr) {
-  const projectDir = join(process.cwd(), "projects", projectId);
+  const projectDir = join(PROJECTS_ROOT, projectId);
   await ensureDir(projectDir);
   await writeFile(iconsPath(projectId), JSON.stringify(arr, null, 2));
 }
@@ -100,7 +102,7 @@ export async function POST(request) {
 
     return NextResponse.json({ error: "لا يوجد icon أو icons" }, { status: 400 });
   } catch (err) {
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return serverError("project/icons", err);
   }
 }
 

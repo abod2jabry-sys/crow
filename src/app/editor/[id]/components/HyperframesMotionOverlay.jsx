@@ -125,7 +125,13 @@ export default function HyperframesMotionOverlay({ project, projectId: projectId
                 // this motion's start. Preview plays it (no exact seek) — light.
                 if (m?.sceneVideo) {
                   const seg = segments[m.segmentIndex];
-                  const base = m.originalStartTime ?? m.customStartTime ?? seg?.start ?? 0;
+                  // القصّ على بداية المقطع: originalStartTime قد يسبق بداية المقطع
+                  // (تقديم lead) فيقع داخل لقطات **محذوفة** — المعاينة كانت تعرض
+                  // إطاراً غير موجود بالفيديو النهائي، بينما الرندر يغذّي cut.mp4
+                  // من بداية نافذة الموشن. قياس على مشروع حقيقي: فرق 0.281ث.
+                  // القصّ يجعل الطرفين يعرضان نفس اللحظة ⇒ المعاينة == الرندر.
+                  const raw = m.originalStartTime ?? m.customStartTime ?? seg?.start ?? 0;
+                  const base = seg?.start != null ? Math.max(raw, seg.start) : raw;
                   const embedSrc = `/api/video?id=${projectId}&type=input`;
                   u += `&embedSrc=${encodeURIComponent(embedSrc)}&embedBase=${base.toFixed(3)}`;
                 }
@@ -177,6 +183,31 @@ export default function HyperframesMotionOverlay({ project, projectId: projectId
           requestedRef.current.delete(k);
         });
     }
+  }, [motionCodes, projectId]);
+
+  // تعافٍ من موشن «الملف غير موجود»: أحياناً motion_codes فيه htmlPath لكن ملف
+  // motion_N.html نفسه مفقود (فشل توليد Step 5 أو معالجة متقطّعة). التوليد التلقائي
+  // أعلاه يتخطّى هذي الحالة (htmlPath موجود) فيظهر خطأ 404 في الـiframe. نتحقق مرة
+  // من وجود ملف كل موشن قالب، ولو مفقود نعيد بناءه (بلا رصيد — القوالب حتمية).
+  const verifiedRef = useRef(new Set());
+  useEffect(() => {
+    if (!projectId) return;
+    motionCodes.forEach((m, i) => {
+      if (m?.type !== "motion" || !m.htmlPath || m.critical) return;
+      const k = `${projectId}#${i}#${m.htmlGeneratedAt || 0}`;
+      if (verifiedRef.current.has(k)) return;
+      verifiedRef.current.add(k);
+      const url = `/api/video?id=${projectId}&type=file&filename=${encodeURIComponent(m.htmlPath)}&v=${m.htmlGeneratedAt || 0}`;
+      fetch(url, { headers: { Range: "bytes=0-0" } })
+        .then((res) => {
+          if (res.ok || res.status === 206) return; // الملف موجود
+          console.warn("[hf] motion file missing → rebuild", i, m.htmlPath);
+          return generateMotion(projectId, i).then((j) => {
+            if (j && !j.error) window.dispatchEvent(new CustomEvent("hf:project-changed"));
+          });
+        })
+        .catch(() => {});
+    });
   }, [motionCodes, projectId]);
 
   // Stash the latest currentTime in a ref so the message handler can

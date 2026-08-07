@@ -49,7 +49,7 @@ export default function LiveAccumHookOverlay({ project, currentTime, fontFamily 
     for (let i = 0; i < flat.length; i++) if (currentTime >= flat[i].outStart) idx = i;
     if (idx > lastFired.current) {
       lastFired.current = idx;
-      try { const a = new Audio(sfxUrl("hit2.mp3")); a.volume = 0.45; a.play().catch(() => {}); } catch {}
+      try { const a = new Audio(sfxUrl("hit.wav")); a.volume = 0.5; a.play().catch(() => {}); } catch {}
     } else if (idx < lastFired.current) {
       lastFired.current = idx;
     }
@@ -76,9 +76,9 @@ export default function LiveAccumHookOverlay({ project, currentTime, fontFamily 
         <div
           key={li}
           ref={(el) => (lineRefs.current[li] = el)}
-          data-base={`${line.big ? ACCUM.FONT_BIG_CQH : ACCUM.FONT_SMALL_CQH}cqh`}
+          data-base={`${(line.big ? ACCUM.FONT_BIG_CQH : ACCUM.FONT_SMALL_CQH) * (hook.fontScale || 1)}cqh`}
           style={{
-            fontSize: `${line.big ? ACCUM.FONT_BIG_CQH : ACCUM.FONT_SMALL_CQH}cqh`,
+            fontSize: `${(line.big ? ACCUM.FONT_BIG_CQH : ACCUM.FONT_SMALL_CQH) * (hook.fontScale || 1)}cqh`,
             display: "flex", flexDirection: "row", justifyContent: "flex-start",
             gap: "0.32em", direction: "rtl", maxWidth: "100%", whiteSpace: "nowrap",
           }}

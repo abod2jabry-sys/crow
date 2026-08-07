@@ -4,7 +4,7 @@
 // للوكات التي تحتوي هدلاين (1 و2). اللوك 3 بدون هدلاين.
 import { memo, useState } from "react";
 import { buildHookLines, mergeFirstSentence } from "@/lib/accum-hook";
-import { CREDIT_COSTS, spendCredits } from "@/lib/credits-client";
+import { CREDIT_COSTS, ensureCredits, refreshCredits } from "@/lib/credits-client";
 
 const HOOK_LOOKS = [
   {
@@ -337,7 +337,7 @@ function HookSidebar({ hookStyle, setHookStyle, headlineStyle, setHeadlineStyle,
   const toggleHook = async (enable) => {
     // تفعيل الهوك يولّد هدلاينات بالـAI → يخصم كردت. الإيقاف مجاني.
     if (enable) {
-      const credit = await spendCredits(CREDIT_COSTS.headline, "headline");
+      const credit = await ensureCredits(CREDIT_COSTS.headline);
       if (!credit.ok) { toast.error(`رصيد الكردت غير كافٍ — يحتاج ${CREDIT_COSTS.headline} كردت.`); return; }
     }
     setEnablingHook(true);
@@ -347,6 +347,7 @@ function HookSidebar({ hookStyle, setHookStyle, headlineStyle, setHeadlineStyle,
         body: JSON.stringify({ projectId, [enable ? "enableHook" : "disableHook"]: true }),
       });
       const d = await r.json();
+      refreshCredits();
       if (d.error) toast.error("❌ " + d.error);
       else {
         toast.success(enable ? "✅ أضفت الهوك — يظهر الآن بالمعاينة والرندر" : "تم إيقاف الهوك");

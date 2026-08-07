@@ -7,6 +7,7 @@
 //   { pick: { ...item, relevance, why }, alternates }  on hit
 //   { error: "no_match" }                              when no shelf item is good enough
 
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { NextResponse } from "next/server";
 import { readFile } from "fs/promises";
 import { join } from "path";
@@ -50,7 +51,7 @@ export async function POST(request) {
 
     let shelf = [];
     try {
-      shelf = JSON.parse(await readFile(join(process.cwd(), "projects", projectId, "shelf.json"), "utf-8"));
+      shelf = JSON.parse(await readFile(join(PROJECTS_ROOT, projectId, "shelf.json"), "utf-8"));
       if (!Array.isArray(shelf)) shelf = [];
     } catch {}
 

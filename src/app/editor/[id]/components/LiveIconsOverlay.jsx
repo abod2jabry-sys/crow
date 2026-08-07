@@ -7,8 +7,15 @@
 // Persistence is via /api/project/icons.
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { sfxUrl, SFX_LIBRARY, iconWhooshTimes } from "@/lib/sfx-library";
 
 const FADE_SEC = 0.2;
+// حركة الدخول: ترتفع من تحت لفوق، سريعة ثم بطيئة (power3.out).
+// RISE_CQH = ارتفاع البداية أسفل الموضع النهائي (٪ من ارتفاع الفيديو 1920).
+// نفس القيم في الرندر (render-hyperframes) ⇒ المعاينة == الرندر.
+const ENTRANCE_SEC = 0.6;
+const RISE_CQH = 7;
+const easeOutCubic = (t) => 1 - Math.pow(1 - Math.min(1, Math.max(0, t)), 3);
 
 // Iconify "colored" sets (emoji families, brand logos, flat-color-icons)
 // ship their own palette inside the SVG. Passing a ?color overrides every
@@ -29,10 +36,37 @@ function buildIconUrl(iconName, color) {
   return `https://api.iconify.design/${encodeURIComponent(iconName)}.svg?color=%23${c}`;
 }
 
-export default function LiveIconsOverlay({ project, projectId, currentTime, setProject, selectable = true }) {
+export default function LiveIconsOverlay({ project, projectId, currentTime, isPlaying = false, setProject, selectable = true }) {
   const icons = project?.icons || [];
   const [selectedId, setSelectedId] = useState(null);
   const dragState = useRef(null);
+
+  // ───── ووش مع ظهور كل أيقونة ─────
+  // نفس معادلة الرندر حرفياً (time − ICON_WHOOSH_LEAD) من نفس الثابت المشترك،
+  // فالمعاينة == الرندر. مشتقّ من الأيقونات مباشرة لا من audio_tracks: الأيقونات
+  // تُضاف/تُحرَّك/تُحذف من عدة مواضع لا تعيد بناء مسارات auto-sfx.
+  const whooshTimes = useMemo(() => iconWhooshTimes(icons), [icons]);
+  const whooshIdx = useMemo(() => {
+    let lo = -1;
+    for (let i = 0; i < whooshTimes.length; i++) {
+      if (currentTime >= whooshTimes[i] - 0.02) lo = i; else break;
+    }
+    return lo;
+  }, [whooshTimes, currentTime]);
+  const whooshRef = useRef(-1);
+  useEffect(() => {
+    if (!whooshTimes.length) { whooshRef.current = -1; return; }
+    // أثناء التشغيل فقط — السحب على التايم لاين ما يفرقع أصوات.
+    if (!isPlaying) { whooshRef.current = whooshIdx; return; }
+    if (whooshIdx >= 0 && whooshIdx !== whooshRef.current) {
+      const jumped = whooshIdx - whooshRef.current > 1; // قفزة (seek) لا تشغيل متسلسل
+      whooshRef.current = whooshIdx;
+      if (!jumped) {
+        const def = SFX_LIBRARY.motionWhoosh;
+        try { const a = new Audio(sfxUrl(def.file)); a.volume = def.volume; a.play().catch(() => {}); } catch {}
+      }
+    }
+  }, [whooshTimes, whooshIdx, isPlaying]);
 
   // Throttle network writes — drags emit many move events, we only need the
   // final state to hit the server.
@@ -68,12 +102,16 @@ export default function LiveIconsOverlay({ project, projectId, currentTime, setP
         const fadeIn = Math.min(1, local / FADE_SEC);
         const fadeOut = Math.min(1, (ic.duration - local) / FADE_SEC);
         const opacity = Math.max(0, Math.min(fadeIn, fadeOut));
-        return { ...ic, idx, opacity };
+        // الدخول من تحت لفوق: ty يبدأ +RISE_CQH (تحت) ويصل 0 بإيزنج سريع→بطيء.
+        const ty = RISE_CQH * (1 - easeOutCubic(local / ENTRANCE_SEC));
+        return { ...ic, idx, opacity, ty };
       })
       .filter(Boolean);
   }, [icons, currentTime]);
 
-  // Mouse handling — dragging moves x/y, resize handle changes size.
+  // Pointer handling — dragging moves x/y, resize handle changes size.
+  // Pointer Events (لا Mouse Events): نفس السلوك بالماوس تماماً، ويشتغل باللمس
+  // على الآيباد. touchAction:"none" على الأيقونة والمقبض يمنع سكرول الصفحة أثناء السحب.
   useEffect(() => {
     if (!dragState.current) return;
     const onMove = (e) => {
@@ -92,19 +130,29 @@ export default function LiveIconsOverlay({ project, projectId, currentTime, setP
         patchIcon(st.id, { size: Math.round(next) });
       }
     };
-    const onUp = () => { dragState.current = null; window.removeEventListener("mousemove", onMove); window.removeEventListener("mouseup", onUp); };
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
+    const onUp = () => {
+      dragState.current = null;
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
     return () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dragState.current]);
 
   if (visible.length === 0) return null;
+  // طبقة الأيقونات تحت الموشن (z=6) والبرول (z=5) — تظهر على الفيديو الأصلي فقط،
+  // ولو تقاطعت مع لقطة/موشن تغطّيها (طلب المستخدم: خلي طبقتها تحت). يطابق الرندر
+  // حيث الأيقونات z=12 < البرول 20 < الموشن 30.
   return (
-    <div style={{ position: "absolute", inset: 0, pointerEvents: "none", zIndex: 12 }}>
+    <div style={{ position: "absolute", inset: 0, pointerEvents: "none", zIndex: 4 }}>
       {visible.map((ic) => {
         const isSel = selectable && ic.id === selectedId;
         // Position icon center at (x%, y%) of the stage so user math is intuitive.
@@ -115,18 +163,19 @@ export default function LiveIconsOverlay({ project, projectId, currentTime, setP
               position: "absolute",
               left: `${ic.x}%`,
               top: `${ic.y}%`,
-              transform: "translate(-50%, -50%)",
+              transform: `translate(-50%, calc(-50% + ${(ic.ty || 0).toFixed(2)}cqh))`,
               opacity: ic.opacity,
               pointerEvents: selectable ? "auto" : "none",
               cursor: selectable ? "grab" : "default",
+              touchAction: selectable ? "none" : undefined,
               padding: 6,
               borderRadius: 8,
               outline: isSel ? "2px dashed rgba(255,255,255,0.55)" : "none",
               outlineOffset: 2,
               transition: "outline 0.12s",
             }}
-            onMouseDown={(e) => {
-              if (!selectable) return;
+            onPointerDown={(e) => {
+              if (!selectable || e.button > 0) return;
               e.stopPropagation();
               const stage = e.currentTarget.closest(".player-container");
               if (!stage) return;
@@ -141,9 +190,15 @@ export default function LiveIconsOverlay({ project, projectId, currentTime, setP
                 const yPct = clamp(((mv.clientY - r.top) / r.height) * 100, 0, 100);
                 patchIcon(ic.id, { x: xPct, y: yPct });
               };
-              const onUp = () => { window.removeEventListener("mousemove", onMove); window.removeEventListener("mouseup", onUp); dragState.current = null; };
-              window.addEventListener("mousemove", onMove);
-              window.addEventListener("mouseup", onUp);
+              const onUp = () => {
+                window.removeEventListener("pointermove", onMove);
+                window.removeEventListener("pointerup", onUp);
+                window.removeEventListener("pointercancel", onUp);
+                dragState.current = null;
+              };
+              window.addEventListener("pointermove", onMove);
+              window.addEventListener("pointerup", onUp);
+              window.addEventListener("pointercancel", onUp);
             }}
             onDoubleClick={(e) => { e.stopPropagation(); setSelectedId(ic.id); }}
           >
@@ -158,7 +213,8 @@ export default function LiveIconsOverlay({ project, projectId, currentTime, setP
             />
             {isSel && (
               <div
-                onMouseDown={(e) => {
+                onPointerDown={(e) => {
+                  if (e.button > 0) return;
                   e.stopPropagation();
                   const stage = e.currentTarget.closest(".player-container");
                   if (!stage) return;
@@ -169,9 +225,14 @@ export default function LiveIconsOverlay({ project, projectId, currentTime, setP
                     const next = clamp(startSize + dy * 1.6, 24, 600);
                     patchIcon(ic.id, { size: Math.round(next) });
                   };
-                  const onUp = () => { window.removeEventListener("mousemove", onMove); window.removeEventListener("mouseup", onUp); };
-                  window.addEventListener("mousemove", onMove);
-                  window.addEventListener("mouseup", onUp);
+                  const onUp = () => {
+                    window.removeEventListener("pointermove", onMove);
+                    window.removeEventListener("pointerup", onUp);
+                    window.removeEventListener("pointercancel", onUp);
+                  };
+                  window.addEventListener("pointermove", onMove);
+                  window.addEventListener("pointerup", onUp);
+                  window.addEventListener("pointercancel", onUp);
                 }}
                 title="اسحب للتكبير/التصغير"
                 style={{
@@ -180,7 +241,7 @@ export default function LiveIconsOverlay({ project, projectId, currentTime, setP
                   background: "var(--accent, #c9a04e)", color: "#000",
                   fontSize: 10, fontWeight: 700,
                   display: "flex", alignItems: "center", justifyContent: "center",
-                  cursor: "nwse-resize", boxShadow: "0 2px 6px rgba(0,0,0,0.4)",
+                  cursor: "nwse-resize", touchAction: "none", boxShadow: "0 2px 6px rgba(0,0,0,0.4)",
                   border: "1px solid rgba(0,0,0,0.4)",
                 }}
               >⇲</div>

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { claudeChat } from "@/lib/claude";
+import { serverError } from "@/lib/api-error";
+import { claudeChat, lightModel } from "@/lib/claude";
 
 export const dynamic = "force-dynamic";
 
@@ -25,10 +26,10 @@ export async function POST(request) {
 - If the phrase is a verb, also include the noun form.
 Arabic: "${text}"
 English keywords:`;
-    const out = await claudeChat(prompt, { temperature: 0.1, max_tokens: 40 });
+    const out = await claudeChat(prompt, { temperature: 0.1, max_tokens: 40, model: lightModel() });
     const kw = (out || "").trim().split(/\n/)[0].replace(/^["'`]+|["'`]+$/g, "").trim();
     return NextResponse.json({ keywords: kw || text });
   } catch (err) {
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return serverError("project/translate-keywords", err);
   }
 }

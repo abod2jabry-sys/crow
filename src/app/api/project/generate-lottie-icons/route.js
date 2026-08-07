@@ -1,4 +1,6 @@
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { NextResponse } from "next/server";
+import { serverError } from "@/lib/api-error";
 import { readFile } from "fs/promises";
 import { join } from "path";
 import { LOTTIE_CATALOG, findLottieBySlug } from "@/lib/lottie-catalog";
@@ -14,7 +16,7 @@ export async function POST(request) {
     const apiKey = process.env.OPENROUTER_API_KEY;
     if (!apiKey) return NextResponse.json({ error: "API key missing" }, { status: 500 });
 
-    const projectDir = join(process.cwd(), "projects", projectId);
+    const projectDir = join(PROJECTS_ROOT, projectId);
     let captions = [];
     let videoContext = null;
     try { captions = JSON.parse(await readFile(join(projectDir, "captions.json"), "utf-8")); } catch(e) {}
@@ -168,6 +170,6 @@ JSON فقط:`;
 
     return NextResponse.json({ emojiList, rejected });
   } catch (err) {
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return serverError("project/generate-lottie-icons", err);
   }
 }

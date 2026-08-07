@@ -1,0 +1,125 @@
+<template id="spotlight-num-template">
+  <div data-composition-id="spotlight-num" data-width="1080" data-height="1920">
+    <!--
+      Spotlight Number — رقم عملاق + كابشن كلمة-كلمة على خلفية القوالب القديمة،
+      مع بلوم/glow على كل المشهد + نويز متحرّك + كرة رمادية شفّافة تطلع من تحت.
+      دخول: الكرة لوحدها أول 0.25s → محتوى → خروج: المشهد يختفي والكرة تنزل.
+      قابل للتعديل: number (الرقم) + words (الجملة).
+    -->
+    <style>
+      @font-face {
+        font-family: 'CairoSpot'; font-style: normal; font-weight: 800; font-display: block;
+        src: url("assets/Cairo-800-arabic.woff2") format('woff2');
+      }
+      [data-composition-id="spotlight-num"] {
+        position: absolute; inset: 0; width: 1080px; height: 1920px; overflow: hidden;
+        background: transparent; font-family: 'CairoSpot', sans-serif;
+      }
+      [data-composition-id="spotlight-num"] #sn-scene { position: absolute; inset: 0; filter: url(#sn-bloom); }
+      [data-composition-id="spotlight-num"] #sn-bg {
+        position: absolute; inset: 0;
+        background: radial-gradient(ellipse 60% 40% at 50% 40%, rgba(255,210,63,0.08), transparent 70%), #0A0D11;
+      }
+      [data-composition-id="spotlight-num"] #sn-grid {
+        position: absolute; inset: 0;
+        background-image: url("assets/grid-bg.jpg"); background-size: cover; background-position: center; opacity: 0.9;
+      }
+      [data-composition-id="spotlight-num"] #sn-num {
+        position: absolute; left: 0; right: 0; top: 60px;
+        text-align: center; font-weight: 800; font-size: 1520px; line-height: 1;
+        background: linear-gradient(to top, #8a8073 0%, #4a453e 55%, #2c2a26 100%);
+        -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
+        -webkit-mask-image: linear-gradient(to bottom, #000 44%, transparent 90%);
+                mask-image: linear-gradient(to bottom, #000 44%, transparent 90%);
+        opacity: 0;
+      }
+      [data-composition-id="spotlight-num"] #sn-txt {
+        position: absolute; left: 90px; right: 90px; top: 940px;
+        text-align: center; direction: rtl;
+        font-weight: 800; font-size: 74px; line-height: 1.36; color: #f3f0ea;
+        text-shadow: 0 3px 12px rgba(0,0,0,0.55);
+      }
+      [data-composition-id="spotlight-num"] #sn-txt .wi { display: inline-block; opacity: 0; will-change: transform, opacity; }
+      [data-composition-id="spotlight-num"] #sn-ball {
+        position: absolute; left: 50%; bottom: -770px; margin-left: -640px;
+        width: 1280px; height: 1280px; border-radius: 50%;
+        background: radial-gradient(circle at 42% 32%, rgba(58,59,62,0.74), rgba(40,41,44,0.80) 55%, rgba(26,27,29,0.84) 100%);
+        border: 2px solid rgba(150,152,156,0.22);
+        box-shadow: inset -60px -70px 170px rgba(0,0,0,0.42), inset 60px 70px 150px rgba(165,167,171,0.06);
+      }
+      [data-composition-id="spotlight-num"] #sn-shadow {
+        position: absolute; inset: 0; width: 1080px; height: 1920px; object-fit: cover; opacity: 0.5; pointer-events: none;
+      }
+      [data-composition-id="spotlight-num"] #sn-noise {
+        position: absolute; inset: -8%; width: 116%; height: 116%;
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='170' height='170'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+        background-size: 170px 170px; opacity: 0; mix-blend-mode: overlay; pointer-events: none;
+      }
+    </style>
+
+    <svg width="0" height="0" style="position:absolute">
+      <defs>
+        <filter id="sn-bloom" x="-15%" y="-15%" width="130%" height="130%" color-interpolation-filters="sRGB">
+          <feGaussianBlur in="SourceGraphic" stdDeviation="14" result="blur" />
+          <feColorMatrix in="blur" type="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 0.7 0" result="glow" />
+          <feMerge><feMergeNode in="glow" /><feMergeNode in="SourceGraphic" /></feMerge>
+        </filter>
+      </defs>
+    </svg>
+
+    <div id="sn-scene" class="clip" data-start="0" data-duration="4.5" data-track-index="0">
+      <div id="sn-bg"></div>
+      <div id="sn-grid"></div>
+      <div id="sn-num">1</div>
+      <div id="sn-txt">
+        <span class="wi">اكتب</span> <span class="wi">هنا</span> <span class="wi">الجملة</span> <span class="wi">التي</span> <span class="wi">يقولها</span> <span class="wi">الشخص</span>
+      </div>
+      <div id="sn-ball"></div>
+    </div>
+
+    <img id="sn-shadow" class="clip" data-start="0" data-duration="4.5" data-track-index="1" src="assets/shadow-overlay.png" alt="" />
+    <div id="sn-noise" class="clip" data-start="0" data-duration="4.5" data-track-index="2"></div>
+
+    <script>
+      window.__timelines = window.__timelines || {};
+      (function () {
+        const tl = gsap.timeline({ paused: true });
+        const R = '[data-composition-id="spotlight-num"]';
+        const words = gsap.utils.toArray(R + ' #sn-txt .wi');
+
+        gsap.set([R + ' #sn-bg', R + ' #sn-grid', R + ' #sn-shadow', R + ' #sn-noise'], { opacity: 0 });
+        tl.to(R + ' #sn-bg', { opacity: 1, duration: 0.3, ease: 'power2.out' }, 0.25);
+        tl.to(R + ' #sn-grid', { opacity: 0.9, duration: 0.3, ease: 'power2.out' }, 0.25);
+        tl.to(R + ' #sn-shadow', { opacity: 0.5, duration: 0.3, ease: 'power2.out' }, 0.25);
+        tl.to(R + ' #sn-noise', { opacity: 0.14, duration: 0.3, ease: 'power2.out' }, 0.25);
+
+        tl.fromTo(R + ' #sn-noise', { x: 0, y: 0 },
+          { x: -80, y: -100, duration: 0.5, ease: 'steps(5)', repeat: 16, yoyo: true }, 0);
+
+        gsap.set(R + ' #sn-ball', { y: 720 });
+        tl.to(R + ' #sn-ball', { y: 0, duration: 1.2, ease: 'power3.out' }, 0);
+
+        gsap.set(R + ' #sn-num', { y: 0 });
+        tl.fromTo(R + ' #sn-num',
+          { opacity: 0, scale: 1.05, transformOrigin: '50% 42%' },
+          { opacity: 1, scale: 1.0, duration: 0.7, ease: 'power2.out' }, 0.3);
+        tl.fromTo(R + ' #sn-num', { y: 0 }, { y: 130, duration: 1.7, ease: 'power3.out' }, 0.3);
+
+        gsap.set(R + ' #sn-txt', { y: 0 });
+        tl.to(R + ' #sn-txt', { y: 95, duration: 1.0, ease: 'power3.out' }, 0);
+        tl.to(R + ' #sn-txt', { y: 210, duration: 10, ease: 'none' }, 1.0);
+
+        tl.fromTo(words,
+          { opacity: 0, yPercent: -70 },
+          { opacity: 1, yPercent: 0, duration: 0.5, ease: 'power3.out', stagger: 0.14 }, 0.4);
+
+        // خروج: المشهد يختفي ثم الكرة ترجع تنزل لتحت.
+        tl.to([R + ' #sn-num', R + ' #sn-txt'], { opacity: 0, duration: 0.4, ease: 'power2.in' }, 3.9);
+        tl.to([R + ' #sn-bg', R + ' #sn-grid', R + ' #sn-shadow', R + ' #sn-noise'], { opacity: 0, duration: 0.45, ease: 'power2.in' }, 3.95);
+        tl.to(R + ' #sn-ball', { y: 760, duration: 0.55, ease: 'power2.in' }, 4.0);
+
+        window.__timelines["spotlight-num"] = tl;
+      })();
+    </script>
+  </div>
+</template>

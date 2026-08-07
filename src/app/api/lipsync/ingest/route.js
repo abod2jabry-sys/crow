@@ -6,19 +6,24 @@
 // يرجّع { lipsyncId } فوراً، والعميل يلفّ على /api/lipsync/progress.
 // التخزين: projects/lipsync/<id>/.
 
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { NextResponse } from "next/server";
+import { serverError } from "@/lib/api-error";
 import { getSessionUser } from "@/lib/auth";
-import { mkdir, writeFile, readFile, unlink } from "fs/promises";
+import { chargeOrDeny } from "@/lib/charge-server";
+import { safeMediaExt, ALLOWED_VIDEO_EXT } from "@/lib/upload-safety";
+import { mkdir, writeFile, readFile, unlink, rm } from "fs/promises";
 import { createWriteStream, existsSync } from "fs";
 import { join } from "path";
 import { v4 as uuidv4 } from "uuid";
 import { prepareMedia, runLatentSync, probeDuration } from "@/lib/lipsync";
+import { detectFaces } from "@/lib/podcast";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60; // يرجّع بسرعة؛ العمل الثقيل بالخلفية
 
 function lipsyncDir(id) {
-  return join(process.cwd(), "projects", "lipsync", String(id));
+  return join(PROJECTS_ROOT, "lipsync", String(id));
 }
 
 async function setProgress(id, progress, status, extra = {}) {
@@ -83,7 +88,17 @@ export async function POST(request) {
     if (!contentType.includes("multipart/form-data")) {
       return NextResponse.json({ error: "نوع الطلب غير مدعوم" }, { status: 400 });
     }
-    const form = await request.formData();
+    // فشل تحليل الجسم = الطلب أكبر من سقف middlewareClientMaxBodySize فاقتُطع.
+    // بلا هذي الرسالة يظهر «صار خطأ غير متوقع» ولا يعرف المستخدم أن الملف كبير.
+    let form;
+    try {
+      form = await request.formData();
+    } catch (e) {
+      console.error("[lipsync/ingest] تعذّر تحليل الجسم (غالباً الحجم):", e.message);
+      return NextResponse.json({
+        error: "الملفات كبيرة على الرفع دفعة واحدة. ارفع مقطع فيديو أقصر/أصغر (يكفي بطول صوتك تقريباً).",
+      }, { status: 413 });
+    }
     const audio = form.get("audio");
     const video = form.get("video");
     if (!audio) return NextResponse.json({ error: "الصوت مطلوب" }, { status: 400 });
@@ -93,12 +108,44 @@ export async function POST(request) {
     const dir = lipsyncDir(id);
     await mkdir(dir, { recursive: true });
 
-    const audioExt = ((audio.name || "audio.mp3").split(".").pop() || "mp3").toLowerCase();
-    const videoExt = ((video.name || "video.mp4").split(".").pop() || "mp4").toLowerCase();
+    // الامتدادات تجي من أسماء ملفات العميل وتدخل مسارات على القرص ثم أوامر
+    // ffmpeg — تُعقَّم بقائمة سماح صارمة (انظر lib/upload-safety.js).
+    const audioExt = safeMediaExt(audio.name, "mp3", ["mp3", "wav", "m4a", "aac", "ogg", "webm", "opus", "flac"]);
+    const videoExt = safeMediaExt(video.name, "mp4", ALLOWED_VIDEO_EXT);
     const audioRawPath = join(dir, `audio_raw.${audioExt}`);
     const videoRawPath = join(dir, `source_video.${videoExt}`);
     await saveUpload(audio, audioRawPath);
     await saveUpload(video, videoRawPath);
+
+    // ───── فحص الوجه **قبل** الخصم والإرسال ─────
+    // fal يرفض الفيديو بلا وجه واضح («No face detected») بعد رفع الملف كاملاً
+    // وانتظار الطابور — والمستخدم يكون قد دفع كردت على محاولة محكومة بالفشل.
+    // كاشف الوجوه المحلي (MediaPipe) يقرّر في ثوانٍ وبلا تكلفة.
+    try {
+      const fd = await detectFaces(videoRawPath, 12);
+      if (fd && Array.isArray(fd.faces) && fd.faces.length === 0) {
+        await rm(dir, { recursive: true, force: true }).catch(() => {});
+        return NextResponse.json({
+          error: "ما لقينا وجهاً في الفيديو. اللبسنق يحتاج مقطعاً يظهر فيه وجه شخص بوضوح ومواجه للكاميرا.",
+        }, { status: 400 });
+      }
+    } catch (e) {
+      // الكاشف غير متاح (بايثون/المكتبة) → نكمل، وfal يفحص بنفسه ورسالته
+      // صارت مفهومة (friendlyFalError).
+      console.warn("[lipsync] تعذّر فحص الوجه محلياً، نكمل:", e.message?.slice(0, 120));
+    }
+
+    // خصم كردت اللبسنق على السيرفر (حسب دقائق الصوت الفعلية، لا ما يقوله العميل).
+    let audioMinutes = 1;
+    try {
+      const sec = await probeDuration(audioRawPath);
+      if (Number.isFinite(sec) && sec > 0) audioMinutes = Math.max(1, Math.ceil(sec / 60));
+    } catch {}
+    const denied = chargeOrDeny(request, "lipsyncPerMin", id, { units: audioMinutes });
+    if (denied) {
+      await rm(dir, { recursive: true, force: true }).catch(() => {});
+      return denied;
+    }
 
     const meta = {
       id,
@@ -117,6 +164,6 @@ export async function POST(request) {
     return NextResponse.json({ lipsyncId: id });
   } catch (err) {
     console.error("[lipsync ingest] fatal", err);
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return serverError("lipsync/ingest", err);
   }
 }

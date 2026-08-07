@@ -14,11 +14,13 @@
 //   4. Writes the new entry, returns its index so the client can trigger
 //      generate-motion-html for the AI HTML body.
 
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { NextResponse } from "next/server";
 import { readFile, writeFile, rename } from "fs/promises";
 import { join } from "path";
 import { existsSync } from "fs";
 import { computeOverlayPlan, MOTION_DEFAULT_SEC } from "@/lib/overlay-timing";
+import { isKnownTemplate } from "@/lib/motion-builder";
 
 export const dynamic = "force-dynamic";
 
@@ -38,13 +40,15 @@ export async function POST(request) {
       motionDescription = "موشن جرافكس",
       customStartTime,
       customDuration,
+      templateOverride, // مكتبة الموشن: قالب مثبّت (مثل gold-price)
+      templateProps,    // نص/إعدادات القالب (words, highlight_idx …)
     } = body;
 
     if (!projectId) {
       return NextResponse.json({ error: "projectId مطلوب" }, { status: 400 });
     }
 
-    const projectDir = join(process.cwd(), "projects", projectId);
+    const projectDir = join(PROJECTS_ROOT, projectId);
     const motionPath = join(projectDir, "motion_codes.json");
     const segmentsPath = join(projectDir, "final_segments.json");
     const videoInfoPath = join(projectDir, "video_info.json");
@@ -66,6 +70,21 @@ export async function POST(request) {
       return NextResponse.json({ error: "لا توجد مقاطع بعد" }, { status: 400 });
     }
     let segIdx = Number(segmentIndex);
+    // إفلات من مكتبة الموشن يمرّر customStartTime بلا segmentIndex — نشتق
+    // المقطع من الوقت (نفس منطق update-broll) بدل الافتراضي الثابت (٢) الذي
+    // كان يجعل كل الموشنات المضافة تُثبَّت على أول مقطع = نفس الثانية.
+    if (Number.isNaN(segIdx) && customStartTime != null) {
+      const st = Number(customStartTime);
+      let idx = segments.findIndex((s) => s.start <= st && s.end >= st);
+      if (idx < 0) {
+        let bestDist = Infinity;
+        segments.forEach((s, i) => {
+          const dist = Math.min(Math.abs(s.start - st), Math.abs(s.end - st));
+          if (dist < bestDist) { bestDist = dist; idx = i; }
+        });
+      }
+      segIdx = idx;
+    }
     if (Number.isNaN(segIdx)) segIdx = 2;
     if (segIdx >= segments.length) segIdx = segments.length - 1;
     if (segIdx < 0) segIdx = 0;
@@ -100,8 +119,17 @@ export async function POST(request) {
         motionType,
         bgSeed: motionCodes[0]?.props?.bgSeed ?? segIdx,
       },
-      addedBy: "ai-agent",
+      addedBy: templateOverride ? "motion-library" : "ai-agent",
     };
+
+    // مكتبة الموشن: قالب مثبّت يفوز على اختيار الـselector ويبقى عبر إعادة
+    // البناء/تنوّع القوالب (build-motion-template يقرأ templateOverride).
+    if (templateOverride && isKnownTemplate(templateOverride)) {
+      candidate.templateOverride = templateOverride;
+      if (templateProps && typeof templateProps === "object") {
+        candidate.templateProps = templateProps;
+      }
+    }
 
     // Overlap guard: simulate what the planner WOULD do if we added this
     // entry. If the planner drops it (collides with motion, too short

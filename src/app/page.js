@@ -7,7 +7,9 @@
 // كل الحركة تحترم prefers-reduced-motion. النسخة القديمة (iframe + public/home.html)
 // محفوظة في git وpublic كنسخة احتياطية.
 import { useEffect, useRef, useState } from "react";
+import LogoMark from "./components/LogoMark";
 import { LANDING } from "@/lib/landing-i18n";
+import DotField from "@/components/DotField/DotField";
 
 const LANG_KEY = "lang_pref";
 const PLEX_MONO_URL = "https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&display=swap";
@@ -93,6 +95,9 @@ const CSS = `
 
 export default function HomePage() {
   const [lang, setLang] = useState(null); // null = لم يُحسم بعد (تفادي وميض اللغة الخطأ)
+  // خلفية النقاط التفاعلية (DotField): فقط على أجهزة بمؤشر دقيق (ماوس) وبلا
+  // تقليل حركة — الجوّال/اللمس بلا مؤشر فلا فائدة منها (وتوفيراً للأداء).
+  const [dotBg, setDotBg] = useState(false);
   const rootRef = useRef(null);
   const navRef = useRef(null);
   const glowRef = useRef(null);
@@ -108,6 +113,11 @@ export default function HomePage() {
     // وقراءتهما في initializer تكسر الهيدريشن) — رندر إضافي واحد مقصود.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setLang(pref);
+    try {
+      const fine = window.matchMedia("(hover: hover) and (pointer: fine)").matches;
+      const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (fine && !reduce) setDotBg(true);
+    } catch {}
   }, []);
 
   // كل تأثيرات الحركة/الماوس — تُعاد عند تبديل اللغة (إعادة رندر كاملة).
@@ -225,6 +235,28 @@ export default function HomePage() {
       <link rel="stylesheet" href={PLEX_MONO_URL} />
       <style dangerouslySetInnerHTML={{ __html: CSS }} />
 
+      {/* خلفية نقاط تفاعلية (DotField) — ثابتة تملأ الشاشة خلف المحتوى، تتبع الماوس.
+          ألوان النقاط مطابقة لأكسنت الموقع البرتقالي؛ للرجوع للبنفسجي الأصلي بدّل
+          gradientFrom/To/glowColor بقيم السنِبت. تُعرض فقط على أجهزة الماوس بلا تقليل حركة. */}
+      {dotBg && (
+        <div aria-hidden="true" style={{ position: "fixed", inset: 0, zIndex: 0, pointerEvents: "none" }}>
+          <DotField
+            dotRadius={1.5}
+            dotSpacing={14}
+            cursorRadius={500}
+            cursorForce={0.1}
+            bulgeOnly
+            bulgeStrength={67}
+            glowRadius={160}
+            sparkle={false}
+            waveAmplitude={0}
+            gradientFrom="rgba(255, 208, 137, 0.30)"
+            gradientTo="rgba(255, 122, 89, 0.18)"
+            glowColor="#1a1206"
+          />
+        </div>
+      )}
+
       {/* توهّجات الخلفية (مع parallax) */}
       <div aria-hidden="true" style={{ position: "absolute", inset: 0, overflow: "hidden", pointerEvents: "none", zIndex: 0 }}>
         <div data-plx="0.14" style={{ position: "absolute", top: "-12%", insetInlineEnd: "-6%", width: "62vw", height: "62vw", maxWidth: 920, maxHeight: 920 }}>
@@ -243,11 +275,11 @@ export default function HomePage() {
         {/* النافبار */}
         <nav ref={navRef} className="ln-nav">
           <a href="#top" style={{ display: "flex", alignItems: "center", gap: 10, textDecoration: "none" }}>
-            <span style={{ display: "grid", placeItems: "center", width: 34, height: 34, borderRadius: 9, background: "linear-gradient(135deg, var(--accent), var(--accent-2))", boxShadow: `0 6px 20px rgba(${glowRGB},0.45)` }}>
-              <span style={{ width: 0, height: 0, borderTop: "6px solid transparent", borderBottom: "6px solid transparent", borderLeft: "9px solid #0a0a0b", marginRight: -2 }} />
-            </span>
-            <span style={{ fontSize: 20, fontWeight: 700 }}>{t.nav.brand}</span>
-            <span className="ln-mono" style={{ fontSize: 11, color: "var(--accent)", border: `1px solid rgba(${glowRGB},0.4)`, padding: "2px 6px", borderRadius: 6 }}>AI</span>
+            {/* الشعار المتحرك — نفس مكوّن بقية الصفحات (LogoMark) فيتطابق
+                الموقع كلّه، وشعار الاسم يظهر هنا فقط (الصفحة الرئيسية). */}
+            <LogoMark size={56} />
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src="/wordmark-crow.png" alt="CROW" className="logo-wordmark" style={{ height: 26 }} />
           </a>
           <div className="ln-navlinks">
             <a href="#how">{t.nav.how}</a>

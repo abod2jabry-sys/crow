@@ -1,3 +1,4 @@
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { NextResponse } from "next/server";
 import { readFile, writeFile } from "fs/promises";
 import { join } from "path";
@@ -23,7 +24,7 @@ export async function POST(request) {
   const base = `${reqUrl.protocol}//${reqUrl.host}`;
 
   return await withProjectLock(projectId, async () => {
-    const projectDir = join(process.cwd(), "projects", projectId);
+    const projectDir = join(PROJECTS_ROOT, projectId);
     const motionPath = join(projectDir, "motion_codes.json");
     if (!existsSync(motionPath)) {
       return NextResponse.json({ error: "motion_codes.json غير موجود" }, { status: 404 });

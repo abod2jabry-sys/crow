@@ -9,7 +9,9 @@
  * original start→end window.
  */
 
+import { PROJECTS_ROOT } from "@/lib/storage";
 import { NextResponse } from "next/server";
+import { serverError } from "@/lib/api-error";
 import { readFile, writeFile } from "fs/promises";
 import { join } from "path";
 
@@ -22,7 +24,7 @@ export async function POST(request) {
       return NextResponse.json({ error: "مطلوب projectId و captionIndex و newText" }, { status: 400 });
     }
 
-    const projectDir = join(process.cwd(), "projects", String(projectId));
+    const projectDir = join(PROJECTS_ROOT, String(projectId));
     const captionsPath = join(projectDir, "captions.json");
 
     const captions = JSON.parse(await readFile(captionsPath, "utf-8"));
@@ -60,6 +62,6 @@ export async function POST(request) {
     return NextResponse.json({ success: true, captions });
   } catch (err) {
     console.error("update-caption-line error:", err);
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return serverError("project/update-caption-line", err);
   }
 }
